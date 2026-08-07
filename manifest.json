@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "PikPak 云端去重",
+  "version": "0.1.0",
+  "description": "仅使用 PikPak 服务端校验值扫描重复文件，并按路径选择后移入回收站。",
+  "permissions": ["storage", "unlimitedStorage", "alarms"],
+  "host_permissions": [
+    "https://mypikpak.com/*",
+    "https://api-drive.mypikpak.com/*",
+    "https://user.mypikpak.com/*"
+  ],
+  "background": { "service_worker": "background/service-worker.js", "type": "module" },
+  "content_scripts": [{
+    "matches": ["https://mypikpak.com/*"],
+    "js": ["auth/session-core.js", "content/pikpak-session-sync.js"],
+    "run_at": "document_idle"
+  }],
+  "action": { "default_title": "打开 PikPak 云端去重" }
+}
