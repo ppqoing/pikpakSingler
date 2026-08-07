@@ -1,5 +1,5 @@
 const DATABASE_NAME = 'pikpak-deduplicator';
-const DATABASE_VERSION = 1;
+const DATABASE_VERSION = 2;
 const keyRanges = new WeakMap();
 
 export async function openDedupDatabase({
@@ -9,7 +9,11 @@ export async function openDedupDatabase({
   if (!indexedDB || !IDBKeyRange) throw new Error('IndexedDB 不可用');
 
   const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
-  request.onupgradeneeded = () => createSchema(request.result, request.transaction);
+  request.onupgradeneeded = event => upgradeSchema(
+    request.result,
+    request.transaction,
+    event.oldVersion
+  );
   const db = await requestResult(request);
   keyRanges.set(db, IDBKeyRange);
   return db;
@@ -21,7 +25,16 @@ export function getDatabaseKeyRange(db) {
   return IDBKeyRange;
 }
 
-function createSchema(db, transaction) {
+function upgradeSchema(db, transaction, oldVersion) {
+  if (oldVersion < 1) createVersionOneSchema(db);
+  if (oldVersion < 2) {
+    const trashResults = transaction.objectStore('trashResults');
+    trashResults.createIndex('byJobStatus', ['jobId', 'status']);
+  }
+  transaction.onabort = () => db.close();
+}
+
+function createVersionOneSchema(db) {
   const scanRuns = db.createObjectStore('scanRuns', { keyPath: 'id' });
   scanRuns.createIndex('byStatus', 'status');
 
@@ -48,7 +61,6 @@ function createSchema(db, transaction) {
   const trashResults = db.createObjectStore('trashResults', { keyPath: ['jobId', 'fileId'] });
   trashResults.createIndex('byJob', 'jobId');
 
-  transaction.onabort = () => db.close();
 }
 
 function requestResult(request) {

@@ -6,13 +6,13 @@ import { createDedupRepository } from '../../storage/dedup-repository.js';
 const DATABASE_NAME = 'pikpak-deduplicator';
 
 export async function useRepository(run) {
-  await deleteDatabase();
+  await deleteRepositoryDatabase();
   const db = await openDedupDatabase({ indexedDB, IDBKeyRange });
   try {
     return await run({ db, repository: createDedupRepository(db), indexedDB, IDBKeyRange });
   } finally {
     db.close();
-    await deleteDatabase();
+    await deleteRepositoryDatabase();
   }
 }
 
@@ -67,6 +67,6 @@ export function transactionDone(transaction) {
   });
 }
 
-async function deleteDatabase() {
+export async function deleteRepositoryDatabase() {
   await requestResult(indexedDB.deleteDatabase(DATABASE_NAME));
 }
