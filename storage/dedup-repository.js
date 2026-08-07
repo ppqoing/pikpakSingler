@@ -6,6 +6,7 @@ const SELECTION_WRITE_CHUNK = 500;
 
 export function createDedupRepository(db) {
   const IDBKeyRange = getDatabaseKeyRange(db);
+  const leaseId = createLeaseId();
 
   return {
     resetForNewScan,
@@ -47,7 +48,9 @@ export function createDedupRepository(db) {
           fileCount: 0,
           folderCount: 1,
           duplicateGroupCount: 0,
-          duplicateFileCount: 0
+          duplicateFileCount: 0,
+          selectionState: 'ready',
+          selectionGeneration: 0
         };
         await requestResult(transaction.objectStore('scanRuns').put(storedScan));
         await requestResult(transaction.objectStore('folderQueue').put({
@@ -84,37 +87,37 @@ export function createDedupRepository(db) {
         let folderIncrement = 0;
         for (const entry of page.entries) {
           if (entry.kind === 'drive#folder') {
-            await requestResult(folders.put({
-              scanId: page.scanId,
-              folderId: entry.id,
-              fullPath: entry.fullPath,
-              pageToken: null,
-              state: 'pending'
-            }));
-            folderIncrement += 1;
+            const key = [page.scanId, entry.id];
+            const existing = await requestResult(folders.get(key));
+            if (existing) {
+              await requestResult(folders.put({ ...existing, fullPath: entry.fullPath }));
+            } else {
+              await requestResult(folders.put({
+                scanId: page.scanId,
+                folderId: entry.id,
+                fullPath: entry.fullPath,
+                pageToken: null,
+                state: 'pending'
+              }));
+              folderIncrement += 1;
+            }
             continue;
           }
           if (entry.kind !== 'drive#file') continue;
 
+          const existing = await requestResult(files.get([page.scanId, entry.id]));
           await requestResult(files.put({ ...entry, scanId: page.scanId }));
-          fileIncrement += 1;
-          if (entry.duplicateKey) {
-            const key = [page.scanId, entry.duplicateKey];
-            const existing = await requestResult(groups.get(key));
-            await requestResult(groups.put({
-              scanId: page.scanId,
-              duplicateKey: entry.duplicateKey,
-              memberCount: (existing?.memberCount || 0) + 1,
-              totalSizeBytes: (existing?.totalSizeBytes || 0) + safeSize(entry.sizeBytes)
-            }));
-          }
+          if (!existing) fileIncrement += 1;
+          await replaceDuplicateMembership(groups, page.scanId, existing, entry);
         }
 
-        await requestResult(folders.put({
+        const updatedFolder = {
           ...folder,
           pageToken: page.nextPageToken ?? null,
           state: page.nextPageToken ? 'pending' : 'complete'
-        }));
+        };
+        delete updatedFolder.leaseId;
+        await requestResult(folders.put(updatedFolder));
         const updatedScan = {
           ...scan,
           fileCount: (scan.fileCount || 0) + fileIncrement,
@@ -134,10 +137,10 @@ export function createDedupRepository(db) {
       request.onsuccess = () => {
         const cursor = request.result;
         if (!cursor) {
-          resolve(null);
+          recoverAbandonedFolder(index, IDBKeyRange, scanId, leaseId, resolve, reject);
           return;
         }
-        const updated = { ...cursor.value, state: 'processing' };
+        const updated = { ...cursor.value, state: 'processing', leaseId };
         const update = cursor.update(updated);
         update.onerror = () => reject(update.error);
         update.onsuccess = () => resolve(updated);
@@ -194,6 +197,7 @@ export function createDedupRepository(db) {
 
   async function replaceSelection(scanId, mode, direction) {
     selectByStrategy([], { mode, direction });
+    const generation = await beginSelectionBuild(scanId);
     await runTransaction(db, 'selection', 'readwrite', transaction => eachCursor(
       transaction.objectStore('selection').index('byScan').openCursor(IDBKeyRange.only(scanId)),
       cursor => cursor.delete()
@@ -221,6 +225,7 @@ export function createDedupRepository(db) {
     } while (afterDuplicateKey);
 
     if (pending.length) await writeSelectionChunk(pending);
+    await finishSelectionBuild(scanId, generation);
     return getSelectionSummary(scanId);
   }
 
@@ -277,10 +282,23 @@ export function createDedupRepository(db) {
   async function createTrashJob(job) {
     if (!job?.id || !job.scanId) throw new TypeError('删除任务参数无效');
     const stored = { processedCount: 0, failedCount: 0, status: 'pending', ...job };
-    await runTransaction(db, 'jobs', 'readwrite', transaction => (
-      requestResult(transaction.objectStore('jobs').add(stored))
-    ));
-    return stored;
+    return runTransaction(
+      db,
+      ['scanRuns', 'jobs', 'selection', 'files', 'trashResults'],
+      'readwrite',
+      async transaction => {
+        const scan = await requestResult(transaction.objectStore('scanRuns').get(job.scanId));
+        if (!scan || scan.selectionState !== 'ready') {
+          throw new Error('选择仍在构建，暂不能创建删除任务');
+        }
+        const jobs = transaction.objectStore('jobs');
+        await requestResult(jobs.add(stored));
+        const candidateCount = await snapshotSelectedFiles(transaction, IDBKeyRange, stored);
+        const updated = { ...stored, candidateCount };
+        await requestResult(jobs.put(updated));
+        return updated;
+      }
+    );
   }
 
   async function takeTrashCandidates(jobId, limit) {
@@ -288,42 +306,24 @@ export function createDedupRepository(db) {
     const normalizedLimit = Math.max(0, Number(limit) || 0);
     if (!job || ['cancelled', 'completed'].includes(job.status) || normalizedLimit === 0) return [];
 
-    return runTransaction(
-      db,
-      ['selection', 'files', 'trashResults'],
-      'readonly',
-      transaction => new Promise((resolve, reject) => {
-        const selections = transaction.objectStore('selection').index('byScanSelected');
-        const files = transaction.objectStore('files');
-        const results = transaction.objectStore('trashResults');
-        const candidates = [];
-        const request = selections.openCursor(IDBKeyRange.only([job.scanId, 1]));
-        request.onerror = () => reject(request.error);
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor || candidates.length >= normalizedLimit) {
-            resolve(candidates);
-            return;
-          }
-          const { fileId } = cursor.value;
-          const resultRequest = results.get([jobId, fileId]);
-          resultRequest.onerror = () => reject(resultRequest.error);
-          resultRequest.onsuccess = () => {
-            if (resultRequest.result) {
-              cursor.continue();
-              return;
-            }
-            const fileRequest = files.get([job.scanId, fileId]);
-            fileRequest.onerror = () => reject(fileRequest.error);
-            fileRequest.onsuccess = () => {
-              if (fileRequest.result) candidates.push(fileRequest.result);
-              if (candidates.length >= normalizedLimit) resolve(candidates);
-              else cursor.continue();
-            };
-          };
-        };
-      })
-    );
+    return runTransaction(db, 'trashResults', 'readonly', transaction => new Promise((resolve, reject) => {
+      const candidates = [];
+      const request = transaction.objectStore('trashResults').index('byJob')
+        .openCursor(IDBKeyRange.only(jobId));
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor || candidates.length >= normalizedLimit) {
+          resolve(candidates);
+          return;
+        }
+        if (cursor.value.status === 'pending' && cursor.value.candidate) {
+          candidates.push(cursor.value.candidate);
+        }
+        if (candidates.length >= normalizedLimit) resolve(candidates);
+        else cursor.continue();
+      };
+    }));
   }
 
   async function recordTrashResults(jobId, results) {
@@ -331,16 +331,23 @@ export function createDedupRepository(db) {
       const jobs = transaction.objectStore('jobs');
       const job = await requestResult(jobs.get(jobId));
       if (!job) throw new Error('删除任务不存在');
-      let failedIncrement = 0;
+      const trashResults = transaction.objectStore('trashResults');
+      let processedDelta = 0;
+      let failedDelta = 0;
       for (const result of results) {
         if (!result.fileId) throw new TypeError('删除结果缺少文件标识');
-        if (result.status !== 'trashed') failedIncrement += 1;
-        await requestResult(transaction.objectStore('trashResults').put({ ...result, jobId }));
+        const key = [jobId, result.fileId];
+        const previous = await requestResult(trashResults.get(key));
+        processedDelta += Number(isProcessedResult(result.status))
+          - Number(isProcessedResult(previous?.status));
+        failedDelta += Number(isFailedResult(result.status))
+          - Number(isFailedResult(previous?.status));
+        await requestResult(trashResults.put({ ...previous, ...result, jobId }));
       }
       const updated = {
         ...job,
-        processedCount: (job.processedCount || 0) + results.length,
-        failedCount: (job.failedCount || 0) + failedIncrement
+        processedCount: Math.max(0, (job.processedCount || 0) + processedDelta),
+        failedCount: Math.max(0, (job.failedCount || 0) + failedDelta)
       };
       await requestResult(jobs.put(updated));
       return updated;
@@ -416,6 +423,32 @@ export function createDedupRepository(db) {
     return runTransaction(db, 'selection', 'readwrite', async transaction => {
       const selection = transaction.objectStore('selection');
       for (const record of records) await requestResult(selection.put(record));
+    });
+  }
+
+  function beginSelectionBuild(scanId) {
+    return runTransaction(db, 'scanRuns', 'readwrite', async transaction => {
+      const scans = transaction.objectStore('scanRuns');
+      const scan = await requestResult(scans.get(scanId));
+      if (!scan) throw new Error('扫描不存在');
+      const selectionGeneration = (scan.selectionGeneration || 0) + 1;
+      await requestResult(scans.put({
+        ...scan,
+        selectionState: 'building',
+        selectionGeneration
+      }));
+      return selectionGeneration;
+    });
+  }
+
+  function finishSelectionBuild(scanId, generation) {
+    return runTransaction(db, 'scanRuns', 'readwrite', async transaction => {
+      const scans = transaction.objectStore('scanRuns');
+      const scan = await requestResult(scans.get(scanId));
+      if (!scan || scan.selectionGeneration !== generation) {
+        throw new Error('选择构建版本已过期');
+      }
+      await requestResult(scans.put({ ...scan, selectionState: 'ready' }));
     });
   }
 }
@@ -501,4 +534,111 @@ function transactionDone(transaction) {
 
 function safeSize(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function recoverAbandonedFolder(index, IDBKeyRange, scanId, leaseId, resolve, reject) {
+  const request = index.openCursor(IDBKeyRange.only([scanId, 'processing']));
+  request.onerror = () => reject(request.error);
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (!cursor) {
+      resolve(null);
+      return;
+    }
+    if (cursor.value.leaseId === leaseId) {
+      cursor.continue();
+      return;
+    }
+    const updated = { ...cursor.value, leaseId };
+    const update = cursor.update(updated);
+    update.onerror = () => reject(update.error);
+    update.onsuccess = () => resolve(updated);
+  };
+}
+
+function createLeaseId() {
+  return globalThis.crypto?.randomUUID?.()
+    || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+async function replaceDuplicateMembership(groups, scanId, previous, current) {
+  const previousKey = previous?.duplicateKey || null;
+  const currentKey = current.duplicateKey || null;
+  const previousSize = safeSize(previous?.sizeBytes);
+  const currentSize = safeSize(current.sizeBytes);
+
+  if (previousKey === currentKey) {
+    if (currentKey && previousSize !== currentSize) {
+      await changeDuplicateGroup(groups, scanId, currentKey, 0, currentSize - previousSize);
+    }
+    return;
+  }
+  if (previousKey) {
+    await changeDuplicateGroup(groups, scanId, previousKey, -1, -previousSize);
+  }
+  if (currentKey) {
+    await changeDuplicateGroup(groups, scanId, currentKey, 1, currentSize);
+  }
+}
+
+async function changeDuplicateGroup(groups, scanId, duplicateKey, memberDelta, sizeDelta) {
+  const key = [scanId, duplicateKey];
+  const existing = await requestResult(groups.get(key));
+  const memberCount = (existing?.memberCount || 0) + memberDelta;
+  if (memberCount <= 0) {
+    if (existing) await requestResult(groups.delete(key));
+    return;
+  }
+  await requestResult(groups.put({
+    scanId,
+    duplicateKey,
+    memberCount,
+    totalSizeBytes: Math.max(0, (existing?.totalSizeBytes || 0) + sizeDelta)
+  }));
+}
+
+function snapshotSelectedFiles(transaction, IDBKeyRange, job) {
+  return new Promise((resolve, reject) => {
+    const selections = transaction.objectStore('selection').index('byScanSelected');
+    const files = transaction.objectStore('files');
+    const snapshots = transaction.objectStore('trashResults');
+    const request = selections.openCursor(IDBKeyRange.only([job.scanId, 1]));
+    let candidateCount = 0;
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) {
+        resolve(candidateCount);
+        return;
+      }
+      const { fileId } = cursor.value;
+      const fileRequest = files.get([job.scanId, fileId]);
+      fileRequest.onerror = () => reject(fileRequest.error);
+      fileRequest.onsuccess = () => {
+        if (!fileRequest.result) {
+          cursor.continue();
+          return;
+        }
+        const snapshotRequest = snapshots.put({
+          jobId: job.id,
+          fileId,
+          status: 'pending',
+          candidate: fileRequest.result
+        });
+        snapshotRequest.onerror = () => reject(snapshotRequest.error);
+        snapshotRequest.onsuccess = () => {
+          candidateCount += 1;
+          cursor.continue();
+        };
+      };
+    };
+  });
+}
+
+function isProcessedResult(status) {
+  return Boolean(status) && status !== 'pending';
+}
+
+function isFailedResult(status) {
+  return isProcessedResult(status) && status !== 'trashed';
 }

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
+import { indexedDB, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 
 import { openDedupDatabase } from '../storage/db.js';
+import { createDedupRepository } from '../storage/dedup-repository.js';
 import {
   makeFile,
   makeFolder,
@@ -97,6 +98,24 @@ test('分页提交在同一事务写文件、子目录、游标和计数', async
   });
 });
 
+test('数据库重开后重新领取上一实例遗留的 processing 目录', async () => {
+  await useRepository(async ({ db, repository }) => {
+    await repository.resetForNewScan(makeScan());
+    assert.equal((await repository.takeNextFolder('scan-1')).folderId, 'root');
+    assert.equal(await repository.takeNextFolder('scan-1'), null);
+
+    db.close();
+    const reopened = await openDedupDatabase({ indexedDB, IDBKeyRange });
+    try {
+      const recovered = await createDedupRepository(reopened).takeNextFolder('scan-1');
+      assert.equal(recovered.folderId, 'root');
+      assert.equal(recovered.state, 'processing');
+    } finally {
+      reopened.close();
+    }
+  });
+});
+
 test('分页提交任一写入失败时回滚文件、分组、计数和游标', async () => {
   await useRepository(async ({ db, repository }) => {
     await repository.resetForNewScan(makeScan());
@@ -123,6 +142,65 @@ test('分页提交任一写入失败时回滚文件、分组、计数和游标',
     const tx = db.transaction('duplicateGroups');
     const group = await requestResult(tx.objectStore('duplicateGroups').get(['scan-1', 'g-a']));
     assert.equal(group.memberCount, 1);
+    await transactionDone(tx);
+  });
+});
+
+test('相同扫描页重复提交不重复累计文件、目录和分组', async () => {
+  await useRepository(async ({ db, repository }) => {
+    await repository.resetForNewScan(makeScan());
+    const page = {
+      scanId: 'scan-1',
+      folderId: 'root',
+      entries: [
+        makeFile('same-file', { duplicateKey: 'g-same', sizeBytes: 17 }),
+        makeFolder('same-folder')
+      ],
+      nextPageToken: 'same-cursor'
+    };
+
+    await repository.commitScanPage(page);
+    await repository.commitScanPage(page);
+
+    assert.equal(await repository.countFiles('scan-1'), 1);
+    const scan = await repository.getScan('scan-1');
+    assert.equal(scan.fileCount, 1);
+    assert.equal(scan.folderCount, 2);
+    const tx = db.transaction('duplicateGroups');
+    assert.deepEqual(
+      await requestResult(tx.objectStore('duplicateGroups').get(['scan-1', 'g-same'])),
+      { scanId: 'scan-1', duplicateKey: 'g-same', memberCount: 1, totalSizeBytes: 17 }
+    );
+    await transactionDone(tx);
+  });
+});
+
+test('同文件 ID 元数据变化时从旧分组扣除并加入新分组', async () => {
+  await useRepository(async ({ db, repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: 'cursor-1',
+      entries: [makeFile('moving-file', { duplicateKey: 'g-old', sizeBytes: 11 })]
+    });
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: 'cursor-2',
+      entries: [makeFile('moving-file', { duplicateKey: 'g-new', sizeBytes: 25 })]
+    });
+
+    assert.equal((await repository.getScan('scan-1')).fileCount, 1);
+    const tx = db.transaction(['files', 'duplicateGroups']);
+    assert.equal(
+      await requestResult(tx.objectStore('duplicateGroups').get(['scan-1', 'g-old'])),
+      undefined
+    );
+    assert.deepEqual(
+      await requestResult(tx.objectStore('duplicateGroups').get(['scan-1', 'g-new'])),
+      { scanId: 'scan-1', duplicateKey: 'g-new', memberCount: 1, totalSizeBytes: 25 }
+    );
+    assert.equal(
+      (await requestResult(tx.objectStore('files').get(['scan-1', 'moving-file']))).sizeBytes,
+      25
+    );
     await transactionDone(tx);
   });
 });
@@ -217,6 +295,85 @@ test('批量选择替换旧选择且手工选择更新汇总', async () => {
   });
 });
 
+test('批量选择构建期间拒绝创建任务并在 ready 后冻结完整选择', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: null,
+      entries: [
+        makeFile('a1', { duplicateKey: 'g-a', fullPath: '/a/1' }),
+        makeFile('a2', { duplicateKey: 'g-a', fullPath: '/a/2' }),
+        makeFile('a3', { duplicateKey: 'g-a', fullPath: '/a/3' })
+      ]
+    });
+    await repository.finalizeScan('scan-1');
+    await repository.setManualSelection('scan-1', 'a1', true);
+
+    const replacing = repository.replaceSelection('scan-1', 'non-first', 'asc');
+    try {
+      await assert.rejects(
+        repository.createTrashJob({ id: 'unstable-job', scanId: 'scan-1' }),
+        /选择.*构建/
+      );
+    } finally {
+      await replacing;
+    }
+
+    assert.equal((await repository.getScan('scan-1')).selectionState, 'ready');
+    const job = await repository.createTrashJob({ id: 'stable-job', scanId: 'scan-1' });
+    assert.equal(job.candidateCount, 2);
+    assert.deepEqual(
+      (await repository.takeTrashCandidates('stable-job', 10)).map(file => file.id),
+      ['a2', 'a3']
+    );
+  });
+});
+
+test('批量选择中途失败后保持 building 并拒绝创建任务直到重建成功', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: null,
+      entries: [
+        makeFile('a1', { duplicateKey: 'g-a', fullPath: '/a/1' }),
+        makeFile('a2', { duplicateKey: 'g-a', fullPath: '/a/2' }),
+        makeFile('a3', { duplicateKey: 'g-a', fullPath: '/a/3' })
+      ]
+    });
+    await repository.finalizeScan('scan-1');
+
+    const originalPut = IDBObjectStore.prototype.put;
+    let injected = false;
+    IDBObjectStore.prototype.put = function (...args) {
+      const [value] = args;
+      if (this.name === 'selection' && value?.fileId === 'a3' && !injected) {
+        injected = true;
+        throw new DOMException('注入选择写入失败', 'AbortError');
+      }
+      return originalPut.apply(this, args);
+    };
+    try {
+      await assert.rejects(
+        repository.replaceSelection('scan-1', 'non-first', 'asc'),
+        /注入选择写入失败/
+      );
+    } finally {
+      IDBObjectStore.prototype.put = originalPut;
+    }
+
+    assert.equal((await repository.getScan('scan-1')).selectionState, 'building');
+    await assert.rejects(
+      repository.createTrashJob({ id: 'failed-build-job', scanId: 'scan-1' }),
+      /选择.*构建/
+    );
+
+    await repository.replaceSelection('scan-1', 'non-first', 'asc');
+    assert.equal((await repository.getScan('scan-1')).selectionState, 'ready');
+    const job = await repository.createTrashJob({ id: 'rebuilt-job', scanId: 'scan-1' });
+    assert.equal(job.candidateCount, 2);
+  });
+});
+
 test('删除任务跳过已有结果并可恢复、重试、更新和取消', async () => {
   await useRepository(async ({ repository }) => {
     await repository.resetForNewScan(makeScan());
@@ -250,5 +407,65 @@ test('删除任务跳过已有结果并可恢复、重试、更新和取消', as
     assert.equal((await repository.getJob('job-1')).status, 'cancelled');
     assert.deepEqual(await repository.takeTrashCandidates('job-1', 10), []);
     assert.deepEqual(await repository.listResumableJobs(), []);
+  });
+});
+
+test('删除任务冻结候选快照且新扫描清空选择后仍可恢复', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan('old-scan'));
+    await repository.commitScanPage({
+      scanId: 'old-scan', folderId: 'root', nextPageToken: null,
+      entries: [makeFile('frozen', { fullPath: '/old/frozen.mkv', sizeBytes: 99 })]
+    });
+    await repository.setManualSelection('old-scan', 'frozen', true);
+    await repository.createTrashJob({
+      id: 'frozen-job', scanId: 'old-scan', status: 'pending'
+    });
+
+    await repository.resetForNewScan(makeScan('new-scan'));
+
+    const candidates = await repository.takeTrashCandidates('frozen-job', 10);
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0].id, 'frozen');
+    assert.equal(candidates[0].fullPath, '/old/frozen.mkv');
+    assert.equal(candidates[0].sizeBytes, 99);
+  });
+});
+
+test('删除结果按状态差量计数且重复提交和失败重试幂等', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: null,
+      entries: [makeFile('retry-file'), makeFile('success-file')]
+    });
+    await repository.setManualSelection('scan-1', 'retry-file', true);
+    await repository.setManualSelection('scan-1', 'success-file', true);
+    await repository.createTrashJob({ id: 'delta-job', scanId: 'scan-1' });
+
+    await repository.recordTrashResults('delta-job', [
+      { fileId: 'retry-file', status: 'failed', error: 'temporary' }
+    ]);
+    assert.equal((await repository.getJob('delta-job')).processedCount, 1);
+    assert.equal((await repository.getJob('delta-job')).failedCount, 1);
+
+    await repository.recordTrashResults('delta-job', [
+      { fileId: 'retry-file', status: 'failed', error: 'temporary' }
+    ]);
+    assert.equal((await repository.getJob('delta-job')).processedCount, 1);
+    assert.equal((await repository.getJob('delta-job')).failedCount, 1);
+
+    await repository.recordTrashResults('delta-job', [
+      { fileId: 'retry-file', status: 'trashed' },
+      { fileId: 'success-file', status: 'trashed' }
+    ]);
+    assert.equal((await repository.getJob('delta-job')).processedCount, 2);
+    assert.equal((await repository.getJob('delta-job')).failedCount, 0);
+
+    await repository.recordTrashResults('delta-job', [
+      { fileId: 'retry-file', status: 'trashed' }
+    ]);
+    assert.equal((await repository.getJob('delta-job')).processedCount, 2);
+    assert.equal((await repository.getJob('delta-job')).failedCount, 0);
   });
 });
