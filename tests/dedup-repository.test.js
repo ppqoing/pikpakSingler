@@ -610,6 +610,23 @@ test('删除任务跳过已有结果并可恢复、重试、更新和取消', as
   });
 });
 
+test('cancelled 是终态且迟到的完成更新不能覆盖取消状态', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.createTrashJob({ id: 'cancel-race-job', scanId: 'scan-1' });
+    await repository.updateJob('cancel-race-job', { status: 'running' });
+    await repository.cancelJob('cancel-race-job');
+
+    const lateCompletion = await repository.updateJob('cancel-race-job', {
+      status: 'completed',
+      completedAt: '2026-08-08T00:00:00.000Z'
+    });
+
+    assert.equal(lateCompletion.status, 'cancelled');
+    assert.equal((await repository.getJob('cancel-race-job')).status, 'cancelled');
+  });
+});
+
 test('删除任务冻结候选快照且新扫描清空选择后仍可恢复', async () => {
   await useRepository(async ({ repository }) => {
     await repository.resetForNewScan(makeScan('old-scan'));
@@ -762,5 +779,92 @@ test('retry-wait 只作为任务状态且单项候选保持 pending 可再次领
       (await repository.takeTrashCandidates('retry-job', 50)).map(target => target.fileId),
       ['retry-later']
     );
+  });
+});
+
+test('失败候选原子重排队且不改变 trashed 和原 pending 候选', async () => {
+  await useRepository(async ({ db, repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: null,
+      entries: [makeFile('failed-file'), makeFile('pending-file'), makeFile('trashed-file')]
+    });
+    for (const fileId of ['failed-file', 'pending-file', 'trashed-file']) {
+      await repository.setManualSelection('scan-1', fileId, true);
+    }
+    await repository.createTrashJob({
+      id: 'requeue-job',
+      scanId: 'scan-1',
+      status: 'running',
+      marker: 'preserved'
+    });
+    await repository.recordTrashResults('requeue-job', [
+      { fileId: 'failed-file', status: 'failed', error: 'temporary' },
+      { fileId: 'trashed-file', status: 'trashed' }
+    ]);
+    await repository.updateJob('requeue-job', {
+      status: 'retry-wait',
+      retry: { attempts: 2 },
+      nextRetryAt: 12345
+    });
+
+    const updated = await repository.requeueFailedTrash('requeue-job');
+    assert.equal(updated.status, 'pending');
+    assert.equal(updated.processedCount, 1);
+    assert.equal(updated.failedCount, 0);
+    assert.equal(updated.retry, undefined);
+    assert.equal(updated.nextRetryAt, undefined);
+    assert.equal(updated.marker, 'preserved');
+
+    const tx = db.transaction('trashResults');
+    const results = tx.objectStore('trashResults');
+    assert.equal((await requestResult(results.get(['requeue-job', 'failed-file']))).status, 'pending');
+    assert.equal((await requestResult(results.get(['requeue-job', 'pending-file']))).status, 'pending');
+    assert.equal((await requestResult(results.get(['requeue-job', 'trashed-file']))).status, 'trashed');
+    await transactionDone(tx);
+
+    assert.deepEqual(
+      (await repository.takeTrashCandidates('requeue-job', 50))
+        .map(target => target.fileId)
+        .sort(),
+      ['failed-file', 'pending-file']
+    );
+
+    const repeated = await repository.requeueFailedTrash('requeue-job');
+    assert.deepEqual(repeated, updated);
+  });
+});
+
+test('cancelled 任务调用失败重排队仍保持任务和结果不变', async () => {
+  await useRepository(async ({ db, repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: null,
+      entries: [makeFile('cancelled-failed')]
+    });
+    await repository.setManualSelection('scan-1', 'cancelled-failed', true);
+    await repository.createTrashJob({
+      id: 'cancelled-requeue-job',
+      scanId: 'scan-1',
+      status: 'running'
+    });
+    await repository.recordTrashResults('cancelled-requeue-job', [
+      { fileId: 'cancelled-failed', status: 'failed', error: 'temporary' }
+    ]);
+    await repository.cancelJob('cancelled-requeue-job');
+
+    const before = await repository.getJob('cancelled-requeue-job');
+    const returned = await repository.requeueFailedTrash('cancelled-requeue-job');
+
+    assert.deepEqual(returned, before);
+    assert.deepEqual(await repository.getJob('cancelled-requeue-job'), before);
+    const transaction = db.transaction('trashResults');
+    assert.equal(
+      (await requestResult(
+        transaction.objectStore('trashResults').get(['cancelled-requeue-job', 'cancelled-failed'])
+      )).status,
+      'failed'
+    );
+    await transactionDone(transaction);
   });
 });

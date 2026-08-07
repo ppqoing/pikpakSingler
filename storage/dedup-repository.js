@@ -23,6 +23,7 @@ export function createDedupRepository(db) {
     createTrashJob,
     takeTrashCandidates,
     recordTrashResults,
+    requeueFailedTrash,
     getJob,
     listResumableJobs,
     updateJob,
@@ -366,6 +367,33 @@ export function createDedupRepository(db) {
     });
   }
 
+  async function requeueFailedTrash(jobId) {
+    return runTransaction(db, ['jobs', 'trashResults'], 'readwrite', async transaction => {
+      const jobs = transaction.objectStore('jobs');
+      const job = await requestResult(jobs.get(jobId));
+      if (!job) throw new Error('删除任务不存在');
+      if (job.status === 'cancelled') return job;
+
+      let requeuedCount = 0;
+      const failed = transaction.objectStore('trashResults').index('byJobStatus');
+      await eachCursor(failed.openCursor(IDBKeyRange.only([jobId, 'failed'])), cursor => {
+        cursor.update({ ...cursor.value, status: 'pending' });
+        requeuedCount += 1;
+      });
+
+      const updated = {
+        ...job,
+        status: 'pending',
+        processedCount: Math.max(0, (job.processedCount || 0) - requeuedCount),
+        failedCount: Math.max(0, (job.failedCount || 0) - requeuedCount)
+      };
+      delete updated.retry;
+      delete updated.nextRetryAt;
+      await requestResult(jobs.put(updated));
+      return updated;
+    });
+  }
+
   function getJob(jobId) {
     return readRequest(db, 'jobs', store => store.get(jobId));
   }
@@ -387,6 +415,7 @@ export function createDedupRepository(db) {
       const job = await requestResult(jobs.get(jobId));
       if (!job) throw new Error('删除任务不存在');
       const updated = { ...job, ...patch, id: job.id };
+      if (job.status === 'cancelled') updated.status = 'cancelled';
       await requestResult(jobs.put(updated));
       return updated;
     });
