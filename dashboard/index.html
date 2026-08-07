@@ -6,5 +6,160 @@
     <title>PikPak 云端去重</title>
     <link rel="stylesheet" href="styles.css">
   </head>
-  <body></body>
+  <body>
+    <a class="skip-link" href="#main-content">跳到主要内容</a>
+    <header class="page-header">
+      <div>
+        <p class="eyebrow">PikPak 云端文件管理</p>
+        <h1>PikPak 云端去重</h1>
+        <p class="subtitle">只读取服务端元数据；不会下载文件。确认后仅移入回收站。</p>
+      </div>
+      <div id="global-status" class="status-pill" role="status">正在连接后台…</div>
+    </header>
+
+    <main id="main-content" class="dashboard">
+      <section class="panel account-panel" aria-labelledby="account-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-index">01</p>
+            <h2 id="account-title">账号</h2>
+          </div>
+          <span id="auth-status" class="status-text">未检测</span>
+        </div>
+        <p class="muted">登录在 PikPak 官网完成，本页不接收账号密码。</p>
+        <div class="button-row">
+          <button id="open-login" type="button" class="button primary">打开 PikPak 登录页</button>
+          <button id="refresh-auth" type="button" class="button secondary">重新同步状态</button>
+          <button id="clear-auth" type="button" class="button ghost">清除扩展登录态</button>
+        </div>
+      </section>
+
+      <section class="panel scan-panel" aria-labelledby="scan-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-index">02</p>
+            <h2 id="scan-title">全量扫描</h2>
+          </div>
+          <span id="scan-status" class="status-text">尚未扫描</span>
+        </div>
+        <div class="button-row">
+          <button id="start-scan" type="button" class="button primary">开始新扫描</button>
+          <button id="cancel-job" type="button" class="button danger" disabled>取消当前任务</button>
+        </div>
+        <dl class="scan-detail">
+          <div><dt>当前阶段</dt><dd id="scan-phase">—</dd></div>
+          <div><dt>当前目录</dt><dd id="scan-path" class="path-value">—</dd></div>
+          <div><dt>已扫描</dt><dd><span id="scan-file-count">0</span> 个文件 · <span id="scan-folder-count">0</span> 个目录</dd></div>
+          <div><dt>自动重试</dt><dd id="retry-countdown">无等待任务</dd></div>
+        </dl>
+      </section>
+
+      <section class="summary-section" aria-labelledby="summary-title">
+        <div class="section-heading compact">
+          <div>
+            <p class="section-index">03</p>
+            <h2 id="summary-title">扫描汇总</h2>
+          </div>
+        </div>
+        <div class="summary-grid">
+          <article class="metric"><span>有效文件</span><strong id="metric-files">0</strong></article>
+          <article class="metric"><span>缺少校验值</span><strong id="metric-missing">0</strong></article>
+          <article class="metric"><span>重复组</span><strong id="metric-groups">0</strong></article>
+          <article class="metric"><span>重复文件</span><strong id="metric-duplicates">0</strong></article>
+          <article class="metric accent"><span>预计可释放</span><strong id="metric-reclaimable">0 B</strong></article>
+        </div>
+      </section>
+
+      <section class="panel review-panel" aria-labelledby="review-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-index">04</p>
+            <h2 id="review-title">重复结果</h2>
+          </div>
+          <span class="page-limit">每页最多 100 组</span>
+        </div>
+
+        <div class="toolbar" aria-label="结果操作">
+          <div class="segmented" role="group" aria-label="路径排序方向">
+            <button id="sort-asc" type="button" aria-pressed="true">路径正序</button>
+            <button id="sort-desc" type="button" aria-pressed="false">路径倒序</button>
+          </div>
+          <button id="select-first" type="button" class="button secondary">批量选中首项</button>
+          <button id="select-non-first" type="button" class="button secondary">批量选中非首项</button>
+          <label class="switch-label">
+            <input id="selected-only" type="checkbox">
+            <span>仅显示已选项</span>
+          </label>
+        </div>
+
+        <div id="results-empty" class="empty-state">扫描完成后，重复文件会显示在这里。</div>
+        <div
+          id="virtual-viewport"
+          class="virtual-viewport"
+          role="list"
+          aria-label="重复文件结果"
+          aria-rowcount="0"
+          tabindex="0"
+          hidden
+        >
+          <div id="virtual-content"></div>
+        </div>
+
+        <nav class="pagination" aria-label="重复组分页">
+          <button id="previous-page" type="button" class="button ghost" disabled>上一页</button>
+          <span id="page-number" aria-live="polite">第 1 页</span>
+          <button id="next-page" type="button" class="button ghost" disabled>下一页</button>
+        </nav>
+      </section>
+
+      <section class="panel trash-panel" aria-labelledby="trash-title">
+        <div class="section-heading">
+          <div>
+            <p class="section-index">05</p>
+            <h2 id="trash-title">移入回收站</h2>
+          </div>
+          <span id="trash-status" class="status-text">未开始</span>
+        </div>
+        <div class="selection-summary" aria-live="polite">
+          <strong id="selected-count">已选 0 项</strong>
+          <span id="selected-bytes">共 0 B</span>
+        </div>
+        <div class="button-row">
+          <button id="open-trash-confirm" type="button" class="button danger" disabled>移入回收站…</button>
+          <button id="retry-failed" type="button" class="button secondary" disabled>重试失败项</button>
+        </div>
+        <div class="progress-block">
+          <label for="trash-progress">删除进度</label>
+          <progress id="trash-progress" value="0" max="1">0%</progress>
+          <p id="trash-progress-text" class="muted">成功 0 · 失败 0 · 等待 0</p>
+        </div>
+      </section>
+    </main>
+
+    <dialog id="trash-dialog" aria-labelledby="trash-dialog-title" aria-describedby="trash-dialog-description">
+      <form method="dialog" class="dialog-card">
+        <div>
+          <p class="section-index">普通确认</p>
+          <h2 id="trash-dialog-title">确认移入回收站</h2>
+          <p id="trash-dialog-description" class="muted">这些文件可在 PikPak 回收站中恢复。</p>
+        </div>
+        <dl class="confirm-summary">
+          <div><dt>文件数</dt><dd id="confirm-count">0</dd></div>
+          <div><dt>涉及重复组</dt><dd id="confirm-groups">0</dd></div>
+          <div><dt>总大小</dt><dd id="confirm-bytes">0 B</dd></div>
+        </dl>
+        <div>
+          <h3>路径预览</h3>
+          <ul id="confirm-paths" class="path-preview"></ul>
+        </div>
+        <div class="dialog-actions">
+          <button value="cancel" class="button ghost">返回检查</button>
+          <button id="confirm-trash" type="button" class="button danger">确认移入回收站</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="live-region" class="sr-only" aria-live="assertive" aria-atomic="true"></div>
+    <script type="module" src="app.js"></script>
+  </body>
 </html>
