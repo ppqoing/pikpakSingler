@@ -94,17 +94,18 @@ test('PikPak 网页 deviceid 只同步点号后 32 位设备标识', () => {
   assert.equal(result.snapshot.deviceId, DEVICE);
 });
 
-test('token 已到但 API 所需上下文未齐时不保存半成品登录态', () => {
+test('网页未提供设备标识时保留完整凭证供后台补入稳定设备标识', () => {
   const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([
     ['credentials', JSON.stringify({ access_token: accessToken, refresh_token: 'r1' })],
   ], { now: NOW });
 
-  assert.deepEqual(result, {
-    ok: false,
-    reason: 'incomplete_snapshot',
-    diagnostics: { missingFields: ['deviceId'] },
-  });
+  assert.equal(result.ok, true);
+  assert.equal(result.snapshot.accessToken, accessToken);
+  assert.equal(result.snapshot.refreshToken, 'r1');
+  assert.equal(result.snapshot.userId, 'u1');
+  assert.equal(result.snapshot.clientId, 'web');
+  assert.equal(result.snapshot.deviceId, '');
 });
 
 test('多个网页设备上下文时拒绝猜测 PikPak 快照', () => {
@@ -171,6 +172,37 @@ test('登录态存储原子保存快照和清除旧问题，并且 issue 不保�
 
   await store.clear();
   assert.deepEqual(chrome.snapshot(), {});
+});
+
+test('网页登录态缺少 deviceId 时生成并复用扩展本地稳定设备标识', async () => {
+  const chrome = createChromeMock();
+  let generated = 0;
+  const store = createAuthStore(chrome, {
+    createDeviceId() {
+      generated += 1;
+      return DEVICE;
+    },
+  });
+  const snapshot = {
+    platform: 'pikpak',
+    accessToken: 'access',
+    refreshToken: 'refresh',
+    userId: 'user',
+    clientId: 'client',
+    deviceId: '',
+    sourceKey: 'credentials',
+    sessionId: 'pikpak:user:client::credentials',
+    accessExpiresAt: NOW + 600_000,
+  };
+
+  const first = await store.prepare(snapshot);
+  const second = await store.prepare(snapshot);
+
+  assert.equal(first.deviceId, DEVICE);
+  assert.equal(first.sessionId, `pikpak:user:client:${DEVICE}:credentials`);
+  assert.equal(second.deviceId, DEVICE);
+  assert.equal(generated, 1);
+  assert.equal(chrome.snapshot().pikpakDeviceId, DEVICE);
 });
 
 test('登录态问题按敏感 key 隐藏裸值并保留普通诊断字段', async () => {

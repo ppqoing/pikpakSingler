@@ -37,8 +37,33 @@ export function getMissingAuthFields(auth) {
   return missing;
 }
 
-export function createAuthStore(chromeApi) {
+function createRandomDeviceId() {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+}
+
+export function createAuthStore(chromeApi, { createDeviceId = createRandomDeviceId } = {}) {
   return {
+    async prepare(snapshot) {
+      if (snapshot?.deviceId) return snapshot;
+      const stored = (await chromeApi.storage.local.get('pikpakDeviceId')).pikpakDeviceId;
+      const deviceId = /^[a-f0-9]{32}$/i.test(String(stored || ''))
+        ? stored
+        : createDeviceId();
+      if (deviceId !== stored) await chromeApi.storage.local.set({ pikpakDeviceId: deviceId });
+      return {
+        ...snapshot,
+        deviceId,
+        sessionId: [
+          snapshot?.platform || 'pikpak',
+          snapshot?.userId || '',
+          snapshot?.clientId || '',
+          deviceId,
+          snapshot?.sourceKey || '',
+        ].join(':'),
+      };
+    },
     async get() {
       return (await chromeApi.storage.local.get('pikpakAuth')).pikpakAuth || null;
     },

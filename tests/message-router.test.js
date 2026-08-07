@@ -393,7 +393,15 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
     installServiceWorker(chromeApi);
     const response = await new Promise(resolve => {
       const keepChannel = chromeApi.runtime.onMessage.listeners[0](
-        { type: 'TOKEN_SYNC', snapshot: { ...COMPLETE_AUTH, sessionId: 'real-services' } },
+        {
+          type: 'TOKEN_SYNC',
+          snapshot: {
+            ...COMPLETE_AUTH,
+            sessionId: 'pikpak:user:client::credentials',
+            sourceKey: 'credentials',
+            deviceId: '',
+          },
+        },
         { url: 'https://mypikpak.com/drive' },
         resolve,
       );
@@ -401,7 +409,11 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
     });
 
     assert.deepEqual(response, { ok: true });
-    assert.deepEqual(stored.pikpakAuth, { ...COMPLETE_AUTH, sessionId: 'real-services' });
+    assert.match(stored.pikpakAuth.deviceId, /^[a-f0-9]{32}$/);
+    assert.equal(
+      stored.pikpakAuth.sessionId,
+      `pikpak:user:client:${stored.pikpakAuth.deviceId}:credentials`,
+    );
   } finally {
     globalThis.indexedDB = previousIndexedDB;
     globalThis.IDBKeyRange = previousKeyRange;

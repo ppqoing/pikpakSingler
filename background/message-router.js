@@ -79,7 +79,10 @@ export function createMessageRouter({
         return { ok: true };
       case 'TOKEN_SYNC':
         {
-          const missingFields = getMissingAuthFields(message.snapshot);
+          const snapshot = typeof authStore.prepare === 'function'
+            ? await authStore.prepare(message.snapshot)
+            : message.snapshot;
+          const missingFields = getMissingAuthFields(snapshot);
           if (missingFields.length) {
             return {
               ok: false,
@@ -87,8 +90,8 @@ export function createMessageRouter({
               diagnostics: { missingFields },
             };
           }
+          await authStore.save(snapshot);
         }
-        await authStore.save(message.snapshot);
         await runner.resumePausedAuth();
         return { ok: true };
       case 'TOKEN_SYNC_ISSUE':

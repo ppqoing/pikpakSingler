@@ -48,7 +48,7 @@
   }
 
   function missingSnapshotFields(snapshot) {
-    const missing = ['accessToken', 'refreshToken', 'userId', 'clientId', 'deviceId']
+    const missing = ['accessToken', 'refreshToken', 'userId', 'clientId']
       .filter((field) => !snapshot[field]);
     if (!Number.isFinite(Number(snapshot.accessExpiresAt))) missing.push('accessExpiresAt');
     return missing;
