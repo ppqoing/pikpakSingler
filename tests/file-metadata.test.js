@@ -26,6 +26,11 @@ test('不同算法不能形成相同重复键', () => {
 
 test('无效校验值或非安全文件大小不能形成重复键', () => {
   assert.equal(makeDuplicateKey(null, 12), null);
+  assert.equal(makeDuplicateKey({}, 12), null);
+  assert.equal(makeDuplicateKey({ type: '', value: 'same' }, 12), null);
+  assert.equal(makeDuplicateKey({ type: 'md5', value: '' }, 12), null);
+  assert.equal(makeDuplicateKey({ type: '   ', value: 'same' }, 12), null);
+  assert.equal(makeDuplicateKey({ type: 'md5', value: '   ' }, 12), null);
   assert.equal(makeDuplicateKey({ type: 'md5', value: 'same' }, -1), null);
   assert.equal(makeDuplicateKey({ type: 'md5', value: 'same' }, 1.5), null);
 });
@@ -69,4 +74,17 @@ test('目录、未完成条目与无效大小的重复键为 null', () => {
   assert.equal(incomplete.duplicateKey, null);
   assert.equal(invalidSize.sizeBytes, null);
   assert.equal(invalidSize.duplicateKey, null);
+});
+
+test('回收站中的已完成文件不能形成重复键', () => {
+  const trashed = normalizeEntry({
+    kind: 'drive#file',
+    name: 'trashed.mkv',
+    size: '12',
+    hash: 'GCID',
+    trashed: true,
+    phase: 'PHASE_TYPE_COMPLETE'
+  }, '/');
+
+  assert.equal(trashed.duplicateKey, null);
 });

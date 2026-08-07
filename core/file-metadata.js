@@ -9,15 +9,21 @@ export function pickServerChecksum(entry) {
 }
 
 export function makeDuplicateKey(checksum, sizeBytes) {
-  return checksum && Number.isSafeInteger(sizeBytes) && sizeBytes >= 0
-    ? `${checksum.type}:${checksum.value}:${sizeBytes}`
+  if (!checksum || typeof checksum.type !== 'string' || typeof checksum.value !== 'string') return null;
+
+  const type = checksum.type.trim();
+  const value = checksum.value.trim();
+  return type && value && Number.isSafeInteger(sizeBytes) && sizeBytes >= 0
+    ? `${type}:${value}:${sizeBytes}`
     : null;
 }
 
 export function normalizeEntry(entry, parentPath) {
   const sizeBytes = toSafeInteger(entry.size);
   const checksum = pickServerChecksum(entry);
-  const isCompleteFile = entry.kind === 'drive#file' && entry.phase === 'PHASE_TYPE_COMPLETE';
+  const isCompleteFile = entry.kind === 'drive#file'
+    && entry.phase === 'PHASE_TYPE_COMPLETE'
+    && !entry.trashed;
 
   return {
     id: entry.id,
