@@ -165,6 +165,20 @@ test('多个网页设备上下文时拒绝猜测 PikPak 快照', () => {
   assert.deepEqual(result, { ok: false, reason: 'ambiguous_device_context' });
 });
 
+test('凭证组设备与顶层网页设备冲突时拒绝猜测', () => {
+  const accessToken = makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['credentials', JSON.stringify({
+      access_token: accessToken,
+      refresh_token: 'r1',
+      device_id: DEVICE,
+    })],
+    ['device_id', 'fedcba9876543210fedcba9876543210'],
+  ], { platform: 'pikpak', now: NOW });
+
+  assert.deepEqual(result, { ok: false, reason: 'ambiguous_device_context' });
+});
+
 test('不同 JSON 项中的设备上下文冲突时拒绝快照', () => {
   const accessToken = makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([

@@ -276,9 +276,9 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
     }
 
     if (expiresAt <= currentTime(now) + REFRESH_WINDOW_MS) {
-      return refreshAuth(auth);
+      return { auth: await refreshAuth(auth), refreshedAccess: true };
     }
-    return auth;
+    return { auth, refreshedAccess: false };
   }
 
   async function refreshCaptcha(action, auth) {
@@ -325,8 +325,7 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
   }
 
   async function driveRequest(path, { method = 'GET', body, allowEmpty = false } = {}) {
-    let auth = await getUsableAuth();
-    let refreshedAccess = false;
+    let { auth, refreshedAccess } = await getUsableAuth();
     let refreshedCaptcha = false;
 
     while (true) {

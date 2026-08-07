@@ -298,6 +298,17 @@ for (const errorCode of [4122, 4121, 16]) {
   });
 }
 
+test('临近过期预刷新后遇到 access 错误码不会二次刷新', async () => {
+  const { client, requests } = makeClient([
+    jsonResponse({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }),
+    jsonResponse({ error_code: 4122 })
+  ], makeAuthSnapshot({ clientId: '', accessExpiresAt: FIXED_NOW }));
+
+  await assert.rejects(client.checkLogin(), (error) => error.apiCode === 4122);
+  assert.equal(requests.filter(({ url }) => url.includes('/v1/auth/token')).length, 1);
+  assert.equal(requests.filter(({ url }) => url.endsWith('/drive/v1/about')).length, 1);
+});
+
 test('captcha 重试后再次 code 9 直接失败', async () => {
   const { client, requests } = makeClient([
     jsonResponse({ error_code: 9 }),

@@ -66,7 +66,7 @@
     const conflictingFields = fields.filter((field) => direct[field].length > 1);
     if (conflictingFields.length) return { ok: false, reason: 'ambiguous_device_context' };
 
-    const deviceIds = new Set(groups.flatMap((group) => group.deviceId));
+    const deviceIds = new Set([...groups.flatMap((group) => group.deviceId), ...direct.deviceId]);
     if (deviceIds.size > 1) return { ok: false, reason: 'ambiguous_device_context' };
     for (const group of groups) {
       for (const field of fields) {
