@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { ApiRequestError } from '../api/errors.js';
+import { createPikPakClient } from '../api/pikpak-client.js';
+import { classifyRetry } from '../core/retry-policy.js';
+import {
+  FIXED_NOW,
+  createAuthStore,
+  createFetchHarness,
+  jsonResponse,
+  makeAuthSnapshot
+} from './helpers/pikpak-fixtures.js';
+
+function makeClient(steps, snapshot = makeAuthSnapshot()) {
+  const authStore = createAuthStore(snapshot);
+  const harness = createFetchHarness(steps);
+  const client = createPikPakClient({
+    fetchImpl: harness.fetchImpl,
+    authStore,
+    now: () => FIXED_NOW
+  });
+  return { client, authStore, ...harness };
+}
+
+test('登录检查只调用 about 并携带同步的网页身份', async () => {
+  const { client, requests } = makeClient([jsonResponse({ quota: { usage: '0' } })]);
+
+  const result = await client.checkLogin();
+
+  assert.deepEqual(result, { ok: true, about: { quota: { usage: '0' } } });
+  assert.equal(requests[0].url, 'https://api-drive.mypikpak.com/drive/v1/about');
+  assert.deepEqual(requests[0].headers, {
+    authorization: 'Bearer access-secret',
+    'x-captcha-token': 'captcha-secret',
+    'x-client-id': 'web-client',
+    'x-device-id': 'device-secret'
+  });
+});
+
+test('缺少任一 API 必需登录字段时不发送请求', async () => {
+  const incompleteSnapshots = [
+    makeAuthSnapshot({ accessToken: '' }),
+    makeAuthSnapshot({ refreshToken: '' }),
+    makeAuthSnapshot({ userId: '' }),
+    makeAuthSnapshot({ clientId: '' }),
+    makeAuthSnapshot({ deviceId: '' }),
+    makeAuthSnapshot({ accessExpiresAt: Number.NaN })
+  ];
+
+  for (const snapshot of incompleteSnapshots) {
+    const { client, requests } = makeClient([], snapshot);
+    await assert.rejects(client.checkLogin(), (error) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.kind, 'auth');
+      assert.equal(error.reason, 'missing-auth-context');
+      return true;
+    });
+    assert.equal(requests.length, 0);
+  }
+});
+
+test('列表请求只读取非回收站完整条目并保持分页令牌', async () => {
+  const { client, requests } = makeClient([
+    jsonResponse({
+      files: [{
+        id: 'f1',
+        kind: 'drive#file',
+        name: 'movie.mkv',
+        parent_id: 'folder-1',
+        size: '12',
+        hash: 'GCID',
+        md5_checksum: 'MD5',
+        trashed: false,
+        phase: 'PHASE_TYPE_COMPLETE',
+        web_content_link: 'https://example.invalid/download',
+        medias: [{ link: { url: 'https://example.invalid/media' } }]
+      }],
+      next_page_token: 'next-2'
+    })
+  ]);
+
+  const page = await client.listFolderPage({ parentId: 'folder-1', pageToken: 'next-1' });
+
+  assert.equal(page.nextPageToken, 'next-2');
+  assert.deepEqual(page.files, [{
+    id: 'f1',
+    kind: 'drive#file',
+    name: 'movie.mkv',
+    parent_id: 'folder-1',
+    size: '12',
+    hash: 'GCID',
+    md5_checksum: 'MD5',
+    trashed: false,
+    phase: 'PHASE_TYPE_COMPLETE'
+  }]);
+  const url = new URL(requests[0].url);
+  assert.equal(url.pathname, '/drive/v1/files');
+  assert.equal(url.searchParams.get('parent_id'), 'folder-1');
+  assert.equal(url.searchParams.get('page_token'), 'next-1');
+  assert.equal(url.searchParams.get('limit'), '500');
+  assert.equal(url.searchParams.get('with_audit'), 'true');
+  assert.equal(url.searchParams.get('phase'), 'PHASE_TYPE_COMPLETE');
+  assert.equal(url.searchParams.get('trashed'), 'false');
+  assert.doesNotMatch(requests[0].url, /download|content_link|media/);
+});
+
+test('单文件复核只返回删除决策所需元数据', async () => {
+  const { client, requests } = makeClient([
+    jsonResponse({
+      id: 'f/1',
+      kind: 'drive#file',
+      name: 'movie.mkv',
+      parent_id: 'folder-1',
+      size: '12',
+      hash: 'GCID',
+      md5_checksum: 'MD5',
+      trashed: false,
+      phase: 'PHASE_TYPE_COMPLETE',
+      links: { application_octet_stream: { url: 'https://example.invalid/download' } }
+    })
+  ]);
+
+  const file = await client.getFile('f/1');
+
+  assert.deepEqual(file, {
+    id: 'f/1',
+    kind: 'drive#file',
+    name: 'movie.mkv',
+    parent_id: 'folder-1',
+    size: '12',
+    hash: 'GCID',
+    md5_checksum: 'MD5',
+    trashed: false,
+    phase: 'PHASE_TYPE_COMPLETE'
+  });
+  assert.equal(requests[0].url, 'https://api-drive.mypikpak.com/drive/v1/files/f%2F1');
+});
+
+test('移入回收站只调用 batchTrash', async () => {
+  const { client, requests } = makeClient([jsonResponse({})]);
+
+  await client.trashFiles(['f1', 'f2']);
+
+  assert.equal(requests[0].method, 'PATCH');
+  assert.match(requests[0].url, /\/drive\/v1\/files:batchTrash$/);
+  assert.deepEqual(JSON.parse(requests[0].body), { ids: ['f1', 'f2'] });
+  assert.doesNotMatch(requests[0].url, /batchDelete|empty|purge/i);
+});
+
+test('接近过期时只刷新一次并保存轮换后的 refresh token', async () => {
+  const expiring = makeAuthSnapshot({ accessExpiresAt: FIXED_NOW + 30_000 });
+  const { client, requests, authStore } = makeClient([
+    jsonResponse({
+      access_token: 'rotated-access',
+      refresh_token: 'rotated-refresh',
+      expires_in: 3600
+    }),
+    jsonResponse({ quota: { usage: '0' } })
+  ], expiring);
+
+  await client.checkLogin();
+
+  assert.equal(requests.filter(({ url }) => url.includes('/v1/auth/token')).length, 1);
+  assert.equal(requests[0].url, 'https://user.mypikpak.com/v1/auth/token?client_id=web-client');
+  assert.deepEqual(JSON.parse(requests[0].body), {
+    client_id: 'web-client',
+    grant_type: 'refresh_token',
+    refresh_token: 'refresh-secret'
+  });
+  assert.equal(requests[1].headers.authorization, 'Bearer rotated-access');
+  assert.deepEqual(authStore.saved[0], {
+    ...expiring,
+    accessToken: 'rotated-access',
+    refreshToken: 'rotated-refresh',
+    accessIssuedAt: FIXED_NOW,
+    accessExpiresAt: FIXED_NOW + 3_600_000,
+    capturedAt: FIXED_NOW,
+    captchaToken: ''
+  });
+});
+
+test('浏览器环境没有 Buffer 时仍从刷新后的 JWT 读取有效期', async () => {
+  const issuedAtSeconds = Math.floor(FIXED_NOW / 1_000);
+  const expiresAtSeconds = issuedAtSeconds + 7_200;
+  const jwtPayload = Buffer.from(JSON.stringify({
+    iat: issuedAtSeconds,
+    exp: expiresAtSeconds
+  })).toString('base64url');
+  const accessToken = `header.${jwtPayload}.signature`;
+  const plainJsonResponse = (body) => ({
+    ok: true,
+    status: 200,
+    headers: new Headers(),
+    async text() {
+      return JSON.stringify(body);
+    }
+  });
+  const expiring = makeAuthSnapshot({ accessExpiresAt: FIXED_NOW });
+  const { client, authStore } = makeClient([
+    plainJsonResponse({ access_token: accessToken }),
+    plainJsonResponse({ quota: { usage: '0' } })
+  ], expiring);
+  const originalBuffer = globalThis.Buffer;
+
+  try {
+    globalThis.Buffer = undefined;
+    await client.checkLogin();
+  } finally {
+    globalThis.Buffer = originalBuffer;
+  }
+
+  assert.equal(authStore.snapshot.accessIssuedAt, issuedAtSeconds * 1_000);
+  assert.equal(authStore.snapshot.accessExpiresAt, expiresAtSeconds * 1_000);
+});
+
+test('刷新 invalid_grant 清除登录态并暂停认证', async () => {
+  const expiring = makeAuthSnapshot({ accessExpiresAt: FIXED_NOW });
+  const { client, authStore } = makeClient([
+    jsonResponse({ error: 'invalid_grant', error_description: 'refresh rejected' }, { status: 400 })
+  ], expiring);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.kind, 'auth');
+    assert.equal(classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }).kind, 'pause-auth');
+    return true;
+  });
+  assert.equal(authStore.clearCount, 1);
+  assert.equal(authStore.snapshot, null);
+});
+
+test('API 错误在构造异常前移除所有同步凭证', async () => {
+  const snapshot = makeAuthSnapshot();
+  const { client } = makeClient([
+    jsonResponse({
+      error: 'server_error',
+      error_description: `access-secret refresh-secret captcha-secret device-secret`
+    }, { status: 500, headers: { 'Retry-After': '120' } })
+  ], snapshot);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.status, 500);
+    assert.equal(error.retryAfterMs, 120_000);
+    for (const secret of [snapshot.accessToken, snapshot.refreshToken, snapshot.captchaToken, snapshot.deviceId]) {
+      assert.doesNotMatch(error.message, new RegExp(secret));
+    }
+    return true;
+  });
+});
+
+test('fetch 网络失败转换为可分类的 network 错误且不泄露原异常', async () => {
+  const { client } = makeClient([new Error('socket failed with access-secret')]);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.kind, 'network');
+    assert.equal(error.reason, 'network-error');
+    assert.doesNotMatch(error.message, /access-secret/);
+    return true;
+  });
+});

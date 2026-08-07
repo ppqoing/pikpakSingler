@@ -1,0 +1,262 @@
+import { ApiRequestError, redactApiMessage } from './errors.js';
+
+const DRIVE_BASE = 'https://api-drive.mypikpak.com';
+const USER_BASE = 'https://user.mypikpak.com';
+const REFRESH_WINDOW_MS = 60_000;
+
+const REVIEW_FIELDS = [
+  'id',
+  'kind',
+  'name',
+  'parent_id',
+  'size',
+  'hash',
+  'md5_checksum',
+  'trashed',
+  'phase'
+];
+
+function currentTime(now) {
+  const value = typeof now === 'function' ? now() : Date.now();
+  return Number(value);
+}
+
+function secretsFrom(auth) {
+  return [auth?.accessToken, auth?.refreshToken, auth?.captchaToken, auth?.deviceId];
+}
+
+function pickReviewFields(file) {
+  const result = {};
+  for (const field of REVIEW_FIELDS) {
+    if (Object.hasOwn(file || {}, field)) result[field] = file[field];
+  }
+  return result;
+}
+
+function retryAfterMs(response, nowMs) {
+  const value = response.headers.get('Retry-After');
+  if (!value) return undefined;
+
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1_000);
+
+  const retryAt = Date.parse(value);
+  return Number.isFinite(retryAt) ? Math.max(0, retryAt - nowMs) : undefined;
+}
+
+async function readJson(response) {
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+function payloadHasError(payload) {
+  return Boolean(payload?.error || payload?.error_code);
+}
+
+function classifyApiKind(status, payload) {
+  const code = String(payload?.error || payload?.error_code || '').toLowerCase();
+  if (status === 401 || code === 'invalid_grant') return 'auth';
+  if (code.includes('captcha') || code === '9') return 'captcha';
+  return 'api';
+}
+
+function safeReason(status, payload, secrets) {
+  const rawReason = payload?.error || payload?.error_code || `http-${status}`;
+  const reason = redactApiMessage(rawReason, secrets).trim();
+  return reason || `http-${status}`;
+}
+
+function safeErrorMessage(status, payload, secrets) {
+  const detail = payload?.error_description || payload?.message || payload?.error || '';
+  const sanitized = redactApiMessage(detail, secrets).trim();
+  return sanitized
+    ? `PikPak API request failed (HTTP ${status}): ${sanitized}`
+    : `PikPak API request failed (HTTP ${status})`;
+}
+
+function driveHeaders(auth, withJson = false) {
+  const headers = {
+    Authorization: `Bearer ${auth.accessToken}`,
+    'X-Client-ID': auth.clientId
+  };
+  if (auth.deviceId) headers['X-Device-ID'] = auth.deviceId;
+  if (auth.captchaToken) headers['X-Captcha-Token'] = auth.captchaToken;
+  if (withJson) headers['Content-Type'] = 'application/json';
+  return headers;
+}
+
+function decodeJwtTimes(token) {
+  try {
+    const payload = token.split('.')[1];
+    if (!payload) return {};
+    const normalized = payload.replaceAll('-', '+').replaceAll('_', '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const bytes = Uint8Array.from(globalThis.atob(padded), (character) => character.charCodeAt(0));
+    const claims = JSON.parse(new TextDecoder().decode(bytes));
+    return {
+      issuedAt: Number(claims.iat) * 1_000,
+      expiresAt: Number(claims.exp) * 1_000
+    };
+  } catch {
+    return {};
+  }
+}
+
+export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, now = Date.now }) {
+  if (typeof fetchImpl !== 'function') throw new TypeError('fetchImpl must be a function');
+  if (!authStore || ['get', 'save', 'clear'].some((name) => typeof authStore[name] !== 'function')) {
+    throw new TypeError('authStore must provide get/save/clear');
+  }
+
+  async function requestJson(url, init, auth) {
+    let response;
+    try {
+      response = await fetchImpl(url, { credentials: 'omit', ...init });
+    } catch {
+      throw new ApiRequestError('PikPak network request failed', {
+        kind: 'network',
+        reason: 'network-error'
+      });
+    }
+
+    const payload = await readJson(response);
+    if (!response.ok || payloadHasError(payload)) {
+      const secrets = secretsFrom(auth);
+      throw new ApiRequestError(safeErrorMessage(response.status, payload, secrets), {
+        kind: classifyApiKind(response.status, payload),
+        status: response.status,
+        retryAfterMs: retryAfterMs(response, currentTime(now)),
+        reason: safeReason(response.status, payload, secrets)
+      });
+    }
+    return payload;
+  }
+
+  async function refreshAuth(auth) {
+    if (!auth.refreshToken || !auth.clientId) {
+      throw new ApiRequestError('PikPak login state is incomplete', {
+        kind: 'auth',
+        reason: 'missing-refresh-context'
+      });
+    }
+
+    const url = new URL('/v1/auth/token', USER_BASE);
+    url.searchParams.set('client_id', auth.clientId);
+
+    let payload;
+    try {
+      payload = await requestJson(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_id: auth.clientId,
+          grant_type: 'refresh_token',
+          refresh_token: auth.refreshToken
+        })
+      }, auth);
+    } catch (error) {
+      if (error instanceof ApiRequestError && error.reason === 'invalid_grant') {
+        await authStore.clear();
+      }
+      throw error;
+    }
+
+    if (!payload.access_token) {
+      throw new ApiRequestError('PikPak token response is incomplete', {
+        reason: 'invalid-token-response'
+      });
+    }
+
+    const nowMs = currentTime(now);
+    const jwtTimes = decodeJwtTimes(payload.access_token);
+    const expiresInMs = Number(payload.expires_in) * 1_000;
+    const nextAuth = {
+      ...auth,
+      accessToken: payload.access_token,
+      refreshToken: payload.refresh_token || auth.refreshToken,
+      accessIssuedAt: Number.isFinite(jwtTimes.issuedAt) ? jwtTimes.issuedAt : nowMs,
+      accessExpiresAt: Number.isFinite(jwtTimes.expiresAt)
+        ? jwtTimes.expiresAt
+        : nowMs + (Number.isFinite(expiresInMs) ? expiresInMs : 3_600_000),
+      capturedAt: nowMs,
+      captchaToken: ''
+    };
+    await authStore.save(nextAuth);
+    return nextAuth;
+  }
+
+  async function getUsableAuth() {
+    const auth = await authStore.get();
+    const expiresAt = Number(auth?.accessExpiresAt);
+    if (
+      !auth?.accessToken
+      || !auth?.refreshToken
+      || !auth?.userId
+      || !auth?.clientId
+      || !auth?.deviceId
+      || !Number.isFinite(expiresAt)
+    ) {
+      throw new ApiRequestError('PikPak login state is missing', {
+        kind: 'auth',
+        reason: 'missing-auth-context'
+      });
+    }
+
+    if (expiresAt <= currentTime(now) + REFRESH_WINDOW_MS) {
+      return refreshAuth(auth);
+    }
+    return auth;
+  }
+
+  async function driveRequest(path, { method = 'GET', body } = {}) {
+    const auth = await getUsableAuth();
+    return requestJson(new URL(path, DRIVE_BASE), {
+      method,
+      headers: driveHeaders(auth, body !== undefined),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    }, auth);
+  }
+
+  return {
+    async checkLogin() {
+      const about = await driveRequest('/drive/v1/about');
+      return { ok: true, about };
+    },
+
+    async listFolderPage({ parentId, pageToken } = {}) {
+      const url = new URL('/drive/v1/files', DRIVE_BASE);
+      url.searchParams.set('parent_id', String(parentId || ''));
+      url.searchParams.set('limit', '500');
+      url.searchParams.set('with_audit', 'true');
+      url.searchParams.set('phase', 'PHASE_TYPE_COMPLETE');
+      url.searchParams.set('trashed', 'false');
+      if (pageToken) url.searchParams.set('page_token', String(pageToken));
+
+      const page = await driveRequest(`${url.pathname}${url.search}`);
+      return {
+        files: Array.isArray(page.files) ? page.files.map(pickReviewFields) : [],
+        nextPageToken: page.next_page_token || ''
+      };
+    },
+
+    async getFile(fileId) {
+      const file = await driveRequest(`/drive/v1/files/${encodeURIComponent(String(fileId))}`);
+      return pickReviewFields(file);
+    },
+
+    async trashFiles(fileIds) {
+      if (!Array.isArray(fileIds) || fileIds.length === 0 || fileIds.some((id) => typeof id !== 'string' || !id)) {
+        throw new TypeError('fileIds must be a non-empty string array');
+      }
+      return driveRequest('/drive/v1/files:batchTrash', {
+        method: 'PATCH',
+        body: { ids: fileIds }
+      });
+    }
+  };
+}
