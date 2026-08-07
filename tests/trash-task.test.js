@@ -227,6 +227,81 @@ test('可重试 trashFiles 异常不把已复核候选错误完成并可安全�
   });
 });
 
+test('getFile 等待期间取消后不再复核下一项且已通过项保持 pending', async () => {
+  await useRepository(async ({ db, repository }) => {
+    const first = makeFile('cancel-first');
+    const second = makeFile('cancel-second');
+    await seedSelectedJob(repository, [first, second], 'trash-cancel-review');
+    const getFileGate = deferred();
+    const firstRequestStarted = deferred();
+    const getFileCalls = [];
+    const trashCalls = [];
+    const client = {
+      async getFile(fileId) {
+        getFileCalls.push(fileId);
+        if (fileId === first.id) {
+          firstRequestStarted.resolve();
+          await getFileGate.promise;
+        }
+        return toCurrent(fileId === first.id ? first : second);
+      },
+      async trashFiles(fileIds) {
+        trashCalls.push([...fileIds]);
+      }
+    };
+
+    const processing = processNextTrashBatch({
+      repo: repository,
+      client,
+      jobId: 'trash-cancel-review'
+    });
+    await firstRequestStarted.promise;
+    await repository.cancelJob('trash-cancel-review');
+    getFileGate.resolve();
+
+    assert.deepEqual(await processing, { state: 'cancelled' });
+    assert.deepEqual(getFileCalls, [first.id]);
+    assert.deepEqual(trashCalls, []);
+    assert.equal((await readTrashResult(db, 'trash-cancel-review', first.id)).status, 'pending');
+    assert.equal((await readTrashResult(db, 'trash-cancel-review', second.id)).status, 'pending');
+    assert.equal((await repository.getJob('trash-cancel-review')).status, 'cancelled');
+  });
+});
+
+test('最后一个 getFile 等待期间取消后不调用 trashFiles 且不覆盖 cancelled', async () => {
+  await useRepository(async ({ db, repository }) => {
+    const file = makeFile('cancel-before-trash');
+    await seedSelectedJob(repository, [file], 'trash-cancel-batch');
+    const getFileGate = deferred();
+    const requestStarted = deferred();
+    const trashCalls = [];
+    const client = {
+      async getFile() {
+        requestStarted.resolve();
+        await getFileGate.promise;
+        return toCurrent(file);
+      },
+      async trashFiles(fileIds) {
+        trashCalls.push([...fileIds]);
+      }
+    };
+
+    const processing = processNextTrashBatch({
+      repo: repository,
+      client,
+      jobId: 'trash-cancel-batch'
+    });
+    await requestStarted.promise;
+    await repository.cancelJob('trash-cancel-batch');
+    getFileGate.resolve();
+
+    assert.deepEqual(await processing, { state: 'cancelled' });
+    assert.deepEqual(trashCalls, []);
+    assert.equal((await readTrashResult(db, 'trash-cancel-batch', file.id)).status, 'pending');
+    assert.equal((await repository.getJob('trash-cancel-batch')).status, 'cancelled');
+  });
+});
+
 async function seedSelectedJob(repository, files, jobId) {
   const scanId = `scan-${jobId}`;
   await repository.resetForNewScan(makeScan(scanId));
@@ -267,4 +342,12 @@ async function readTrashResult(db, jobId, fileId) {
   const result = await requestResult(transaction.objectStore('trashResults').get([jobId, fileId]));
   await transactionDone(transaction);
   return result;
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => {
+    resolve = done;
+  });
+  return { promise, resolve };
 }
