@@ -42,7 +42,12 @@ function createHarness({ jobs: initialJobs, processScan, processTrash, now = NOW
     repo,
     alarms,
     now: () => nowMs,
-    schedule: callback => { scheduled.push(callback); return scheduled.length; },
+    schedule: (callback, delayMs = 0) => {
+      callback.delayMs = delayMs;
+      scheduled.push(callback);
+      events.push(['schedule', delayMs]);
+      return scheduled.length;
+    },
     classifyRetry,
     processNextScanPage: processScan || (async () => ({ state: 'complete' })),
     processNextTrashBatch: processTrash || (async () => ({ state: 'complete' })),
@@ -106,6 +111,70 @@ test('同一进程重复 pump 不会并发处理同一 job', async () => {
   await first;
 });
 
+test('watchdog alarm 创建期间取消会在发 API 前复查终态并清除迟到 alarm', async () => {
+  let releaseAlarm;
+  let alarmStarted;
+  const alarmGate = new Promise(resolve => { releaseAlarm = resolve; });
+  const alarmStartedGate = new Promise(resolve => { alarmStarted = resolve; });
+  let apiCalls = 0;
+  const harness = createHarness({
+    processScan: async () => { apiCalls += 1; return { state: 'complete' }; },
+  });
+  harness.alarms.create = async function create(name, info) {
+    alarmStarted();
+    await alarmGate;
+    const record = { name, when: info.when };
+    this.active.set(name, record);
+    this.created.push(record);
+    harness.events.push(['alarm', name, info.when]);
+  };
+
+  const pumping = harness.runner.pump('scan-job');
+  await alarmStartedGate;
+  await harness.runner.cancel('scan-job');
+  releaseAlarm();
+
+  assert.deepEqual(await pumping, { state: 'cancelled' });
+  assert.equal(apiCalls, 0);
+  assert.equal(harness.alarms.active.size, 0);
+});
+
+test('running job 的 one-shot alarm 被消费时重新持久化并布防 30 秒 watchdog', async () => {
+  let releaseRequest;
+  let requestStarted;
+  const requestGate = new Promise(resolve => { releaseRequest = resolve; });
+  const requestStartedGate = new Promise(resolve => { requestStarted = resolve; });
+  let apiCalls = 0;
+  const harness = createHarness({
+    processScan: async () => {
+      apiCalls += 1;
+      requestStarted();
+      await requestGate;
+      return { state: 'complete' };
+    },
+  });
+
+  const pumping = harness.runner.pump('scan-job');
+  await requestStartedGate;
+  harness.setNow(NOW + 30_000);
+  const before = harness.alarms.created.length;
+
+  assert.deepEqual(
+    await harness.runner.handleAlarm({ name: 'pikpak-job:scan-job' }),
+    { state: 'already-running' },
+  );
+  assert.equal(harness.alarms.created.length, before + 1);
+  assert.deepEqual(harness.alarms.created.at(-1), {
+    name: 'pikpak-job:scan-job',
+    when: NOW + 60_000,
+  });
+  assert.equal(harness.jobs.get('scan-job').watchdogAt, NOW + 60_000);
+  assert.equal(apiCalls, 1);
+
+  releaseRequest();
+  await pumping;
+});
+
 test('每页成功后零延迟调度下一页并刷新 30 秒 watchdog', async () => {
   let calls = 0;
   const harness = createHarness({
@@ -164,6 +233,42 @@ test('无限次 retry 的 attempt 持续增长且不设固定上限', async () =
   assert.equal(calls, 8);
   assert.equal(harness.jobs.get('scan-job').attempt, 8);
   assert.equal(harness.jobs.get('scan-job').status, 'retry-wait');
+});
+
+test('短 retry 同时持久化 alarm 兜底和精确进程内唤醒，30 秒起只保留 alarm', async () => {
+  for (const [attempt, delayMs] of [[0, 5_000], [1, 15_000], [2, 30_000]]) {
+    const harness = createHarness({
+      jobs: [{ id: 'scan-job', type: 'scan', status: 'pending', attempt }],
+      processScan: async () => { throw apiError(503); },
+    });
+
+    await harness.runner.pump('scan-job');
+
+    const retryPersist = harness.events.findIndex(event => (
+      event[0] === 'persist' && event[2].status === 'retry-wait'
+    ));
+    const retryAlarm = harness.events.findIndex((event, index) => (
+      index > retryPersist && event[0] === 'alarm' && event[2] === NOW + delayMs
+    ));
+    const retrySchedule = harness.events.findIndex(event => (
+      event[0] === 'schedule' && event[1] === delayMs
+    ));
+    assert.ok(retryPersist >= 0 && retryPersist < retryAlarm);
+    assert.equal(harness.jobs.get('scan-job').attempt, attempt + 1);
+    assert.deepEqual(harness.alarms.created.at(-1), {
+      name: 'pikpak-job:scan-job',
+      when: NOW + delayMs,
+    });
+
+    if (delayMs < 30_000) {
+      assert.ok(retryAlarm < retrySchedule);
+      assert.equal(harness.scheduled.length, 1);
+      assert.equal(harness.scheduled[0].delayMs, delayMs);
+    } else {
+      assert.equal(retrySchedule, -1);
+      assert.equal(harness.scheduled.length, 0);
+    }
+  }
 });
 
 test('401 和 captcha 暂停认证且不保留循环 alarm，终端错误进入 failed', async () => {

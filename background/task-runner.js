@@ -36,6 +36,11 @@ export function createTaskRunner({
       const watchdogAt = nowMs + WATCHDOG_MS;
       job = await repo.updateJob(jobId, { status: 'running', watchdogAt });
       await createAlarm(jobId, watchdogAt);
+      job = await repo.getJob(jobId);
+      if (job?.status === 'cancelled') {
+        await clearAlarm(jobId);
+        return { state: 'cancelled' };
+      }
 
       let result;
       try {
@@ -124,7 +129,19 @@ export function createTaskRunner({
   async function handleAlarm(alarm) {
     const name = String(alarm?.name || '');
     if (!name.startsWith(ALARM_PREFIX)) return { state: 'ignored' };
-    return pump(name.slice(ALARM_PREFIX.length));
+    const jobId = name.slice(ALARM_PREFIX.length);
+    if (running.has(jobId)) {
+      const job = await repo.getJob(jobId);
+      if (job?.status === 'cancelled') {
+        await clearAlarm(jobId);
+        return { state: 'cancelled' };
+      }
+      const watchdogAt = Number(now()) + WATCHDOG_MS;
+      await repo.updateJob(jobId, { watchdogAt });
+      await createAlarm(jobId, watchdogAt);
+      return { state: 'already-running' };
+    }
+    return pump(jobId);
   }
 
   function processOne(job) {
@@ -151,6 +168,9 @@ export function createTaskRunner({
         lastError,
       });
       await createAlarm(job.id, decision.nextRetryAt);
+      if (decision.delayMs < WATCHDOG_MS) {
+        schedule(() => pump(job.id), decision.delayMs);
+      }
       return { state: 'retry-wait' };
     }
 
