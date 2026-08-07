@@ -276,6 +276,69 @@ test('响应正文读取失败转换为可无限重试的 network 错误', async
   });
 });
 
+test('401 响应正文读取失败仍按认证错误暂停', async () => {
+  const { client } = makeClient([
+    textResponse(new Error('stream failed with access-secret'), { status: 401 })
+  ]);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.status, 401);
+    assert.equal(error.kind, 'auth');
+    assert.equal(error.reason, 'http-401');
+    assert.deepEqual(classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }), {
+      kind: 'pause-auth',
+      reason: 'auth'
+    });
+    assert.doesNotMatch(error.message, /access-secret|stream failed/);
+    return true;
+  });
+});
+
+test('403 响应正文读取失败仍按权限错误终止', async () => {
+  const { client } = makeClient([
+    textResponse(new Error('stream failed with access-secret'), { status: 403 })
+  ]);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.status, 403);
+    assert.equal(error.kind, 'api');
+    assert.equal(error.reason, 'http-403');
+    assert.deepEqual(classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }), {
+      kind: 'terminal',
+      reason: 'http-403'
+    });
+    assert.doesNotMatch(error.message, /access-secret|stream failed/);
+    return true;
+  });
+});
+
+test('429 响应正文读取失败仍保留 Retry-After', async () => {
+  const { client } = makeClient([
+    textResponse(new Error('stream failed with access-secret'), {
+      status: 429,
+      headers: { 'Retry-After': '120' }
+    })
+  ]);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.status, 429);
+    assert.equal(error.kind, 'api');
+    assert.equal(error.reason, 'http-429');
+    assert.equal(error.retryAfterMs, 120_000);
+    assert.deepEqual(classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }), {
+      kind: 'retry',
+      delayMs: 120_000,
+      nextRetryAt: FIXED_NOW + 120_000,
+      reason: 'http-429'
+    });
+    assert.doesNotMatch(error.message, /access-secret|stream failed/);
+    return true;
+  });
+});
+
 test('about、list 和 get 的 2xx 空正文不会静默成功', async () => {
   const operations = [
     (client) => client.checkLogin(),

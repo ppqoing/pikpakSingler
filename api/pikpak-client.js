@@ -44,37 +44,39 @@ function retryAfterMs(response, nowMs) {
   return Number.isFinite(retryAt) ? Math.max(0, retryAt - nowMs) : undefined;
 }
 
-function invalidResponseError(reason, status) {
+function invalidResponseError(reason, response, nowMs) {
   const messages = {
     'response-read-error': 'PikPak response body could not be read',
     'empty-response': 'PikPak response body was empty',
     'invalid-json-response': 'PikPak response body was not valid JSON'
   };
+  const hasHttpError = !response.ok;
   return new ApiRequestError(messages[reason], {
-    kind: 'network',
-    status,
-    reason
+    kind: hasHttpError ? classifyApiKind(response.status, {}) : 'network',
+    status: response.status,
+    retryAfterMs: hasHttpError ? retryAfterMs(response, nowMs) : undefined,
+    reason: hasHttpError ? `http-${response.status}` : reason
   });
 }
 
-async function readJson(response, { allowEmpty = false } = {}) {
+async function readJson(response, { allowEmpty = false, nowMs } = {}) {
   let text;
   try {
     text = await response.text();
   } catch {
-    throw invalidResponseError('response-read-error', response.status);
+    throw invalidResponseError('response-read-error', response, nowMs);
   }
 
   if (!text) {
     if (!response.ok || allowEmpty) return {};
-    throw invalidResponseError('empty-response', response.status);
+    throw invalidResponseError('empty-response', response, nowMs);
   }
 
   try {
     return JSON.parse(text);
   } catch {
     if (!response.ok) return {};
-    throw invalidResponseError('invalid-json-response', response.status);
+    throw invalidResponseError('invalid-json-response', response, nowMs);
   }
 }
 
@@ -148,7 +150,7 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
       });
     }
 
-    const payload = await readJson(response, { allowEmpty });
+    const payload = await readJson(response, { allowEmpty, nowMs: currentTime(now) });
     if (!response.ok || payloadHasError(payload)) {
       const secrets = secretsFrom(auth);
       throw new ApiRequestError(safeErrorMessage(response.status, payload, secrets), {
