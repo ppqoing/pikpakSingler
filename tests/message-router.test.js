@@ -5,6 +5,16 @@ import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
 import { createMessageRouter, toPublicError } from '../background/message-router.js';
 import { installServiceWorker } from '../background/service-worker.js';
 
+const COMPLETE_AUTH = Object.freeze({
+  sessionId: 'session-1',
+  accessToken: 'access',
+  refreshToken: 'refresh',
+  userId: 'user',
+  clientId: 'client',
+  deviceId: 'device',
+  accessExpiresAt: 1_800_000_000_000,
+});
+
 function createHarness(overrides = {}) {
   const calls = [];
   const jobs = [];
@@ -91,7 +101,7 @@ test('固定白名单拒绝未知消息且 token 消息只接受 mypikpak.com �
   assert.equal(calls.length, 0);
 
   assert.deepEqual(
-    await router.route({ type: 'TOKEN_SYNC', snapshot: { sessionId: 'session-1' } }, { url: 'https://mypikpak.com/drive' }),
+    await router.route({ type: 'TOKEN_SYNC', snapshot: COMPLETE_AUTH }, { url: 'https://mypikpak.com/drive' }),
     { ok: true },
   );
   assert.deepEqual(
@@ -99,7 +109,7 @@ test('固定白名单拒绝未知消息且 token 消息只接受 mypikpak.com �
     { ok: true },
   );
   assert.deepEqual(calls.slice(-3), [
-    ['save-auth', { sessionId: 'session-1' }],
+    ['save-auth', COMPLETE_AUTH],
     ['resume-paused-auth'],
     ['save-auth-issue', { reason: 'captcha' }],
   ]);
@@ -115,10 +125,38 @@ test('TOKEN_SYNC 先保存新凭证再恢复 paused-auth，captcha issue 本身�
   assert.equal(calls.some(call => call[0] === 'resume-paused-auth'), false);
 
   await router.route(
-    { type: 'TOKEN_SYNC', snapshot: { captchaToken: 'new-captcha-context' } },
+    { type: 'TOKEN_SYNC', snapshot: { ...COMPLETE_AUTH, captchaToken: 'new-captcha-context' } },
     { url: 'https://mypikpak.com/' },
   );
   assert.deepEqual(calls.slice(-2).map(call => call[0]), ['save-auth', 'resume-paused-auth']);
+});
+
+test('不完整登录态不恢复任务且 GET_STATE 不再误报已同步', async () => {
+  const { router, authStore, calls } = createHarness();
+  const incomplete = {
+    accessToken: 'access',
+    refreshToken: 'refresh',
+    userId: 'user',
+    clientId: 'client',
+    deviceId: '',
+    accessExpiresAt: 1_800_000_000_000,
+  };
+
+  const sync = await router.route(
+    { type: 'TOKEN_SYNC', snapshot: incomplete },
+    { url: 'https://mypikpak.com/drive' },
+  );
+  assert.deepEqual(sync, {
+    ok: false,
+    code: 'incomplete-auth-context',
+    diagnostics: { missingFields: ['deviceId'] },
+  });
+  assert.equal(calls.some(call => call[0] === 'resume-paused-auth'), false);
+
+  await authStore.save(incomplete);
+  const state = await router.route({ type: 'GET_STATE' }, {});
+  assert.equal(state.authenticated, false);
+  assert.deepEqual(state.authMissingFields, ['deviceId']);
 });
 
 test('每次 START_SCAN 取消旧 scan 并创建不会走 trash task 的持久 scan job', async () => {
@@ -355,7 +393,7 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
     installServiceWorker(chromeApi);
     const response = await new Promise(resolve => {
       const keepChannel = chromeApi.runtime.onMessage.listeners[0](
-        { type: 'TOKEN_SYNC', snapshot: { sessionId: 'real-services' } },
+        { type: 'TOKEN_SYNC', snapshot: { ...COMPLETE_AUTH, sessionId: 'real-services' } },
         { url: 'https://mypikpak.com/drive' },
         resolve,
       );
@@ -363,7 +401,7 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
     });
 
     assert.deepEqual(response, { ok: true });
-    assert.deepEqual(stored.pikpakAuth, { sessionId: 'real-services' });
+    assert.deepEqual(stored.pikpakAuth, { ...COMPLETE_AUTH, sessionId: 'real-services' });
   } finally {
     globalThis.indexedDB = previousIndexedDB;
     globalThis.IDBKeyRange = previousKeyRange;

@@ -39,11 +39,26 @@
     }
   }
 
+  function normalizeDirectDeviceId(key, value) {
+    const normalizedKey = String(key).toLowerCase();
+    const raw = String(value || '');
+    if (normalizedKey !== 'deviceid' && normalizedKey !== '_deviceid') return raw;
+    const tail = raw.split('.').pop() || '';
+    return tail.substring(0, 32);
+  }
+
+  function missingSnapshotFields(snapshot) {
+    const missing = ['accessToken', 'refreshToken', 'userId', 'clientId', 'deviceId']
+      .filter((field) => !snapshot[field]);
+    if (!Number.isFinite(Number(snapshot.accessExpiresAt))) missing.push('accessExpiresAt');
+    return missing;
+  }
+
   function selectSnapshot(entries, { now = Date.now() } = {}) {
     const candidates = [];
     const deviceIds = new Set((entries || [])
       .filter((entry) => Array.isArray(entry) && entry.length >= 2 && ['device_id', 'deviceid', '_deviceid'].includes(String(entry[0]).toLowerCase()))
-      .map((entry) => String(entry[1] || ''))
+      .map((entry) => normalizeDirectDeviceId(entry[0], entry[1]))
       .filter(Boolean));
     if (deviceIds.size > 1) return { ok: false, reason: 'ambiguous_device_context' };
     const groups = [];
@@ -80,10 +95,19 @@
       }
     }
     if (!candidates.length) return { ok: false, reason: 'missing_snapshot' };
-    candidates.sort((a, b) => b.accessExpiresAt - a.accessExpiresAt || b.accessIssuedAt - a.accessIssuedAt);
-    const best = candidates[0];
+    const completeCandidates = candidates.filter((candidate) => missingSnapshotFields(candidate).length === 0);
+    if (!completeCandidates.length) {
+      candidates.sort((a, b) => b.accessExpiresAt - a.accessExpiresAt || b.accessIssuedAt - a.accessIssuedAt);
+      return {
+        ok: false,
+        reason: 'incomplete_snapshot',
+        diagnostics: { missingFields: missingSnapshotFields(candidates[0]) },
+      };
+    }
+    completeCandidates.sort((a, b) => b.accessExpiresAt - a.accessExpiresAt || b.accessIssuedAt - a.accessIssuedAt);
+    const best = completeCandidates[0];
     const identityFields = ['sessionId', 'sourceKey', 'deviceId', 'accessToken', 'refreshToken', 'captchaToken'];
-    if (candidates.slice(1).some((item) => item.accessExpiresAt === best.accessExpiresAt && item.accessIssuedAt === best.accessIssuedAt && identityFields.some((field) => item[field] !== best[field]))) {
+    if (completeCandidates.slice(1).some((item) => item.accessExpiresAt === best.accessExpiresAt && item.accessIssuedAt === best.accessIssuedAt && identityFields.some((field) => item[field] !== best[field]))) {
       return { ok: false, reason: 'ambiguous_snapshot' };
     }
     return { ok: true, snapshot: best };

@@ -1,4 +1,5 @@
 import { redactApiMessage } from '../api/errors.js';
+import { getMissingAuthFields } from '../auth/auth-store.js';
 
 const TOKEN_MESSAGES = new Set(['TOKEN_SYNC', 'TOKEN_SYNC_ISSUE']);
 const ALLOWED_MESSAGES = new Set([
@@ -77,6 +78,16 @@ export function createMessageRouter({
         await openLogin();
         return { ok: true };
       case 'TOKEN_SYNC':
+        {
+          const missingFields = getMissingAuthFields(message.snapshot);
+          if (missingFields.length) {
+            return {
+              ok: false,
+              code: 'incomplete-auth-context',
+              diagnostics: { missingFields },
+            };
+          }
+        }
         await authStore.save(message.snapshot);
         await runner.resumePausedAuth();
         return { ok: true };
@@ -120,9 +131,11 @@ export function createMessageRouter({
       scanId ? repo.getScan(scanId) : null,
       jobId ? repo.getJob(jobId) : null,
     ]);
+    const authMissingFields = getMissingAuthFields(auth);
     return {
       ok: true,
-      authenticated: Boolean(auth),
+      authenticated: Boolean(auth) && authMissingFields.length === 0,
+      authMissingFields,
       scan: projectPublicValue(scan, PUBLIC_SCAN_FIELDS),
       job: projectPublicValue(job, PUBLIC_JOB_FIELDS),
       sortDirection: state.sortDirection || 'asc',

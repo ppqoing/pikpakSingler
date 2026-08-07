@@ -23,6 +23,20 @@ function sanitizeIssueValue(value, key = '') {
   return value;
 }
 
+const REQUIRED_AUTH_FIELDS = Object.freeze([
+  'accessToken',
+  'refreshToken',
+  'userId',
+  'clientId',
+  'deviceId',
+]);
+
+export function getMissingAuthFields(auth) {
+  const missing = REQUIRED_AUTH_FIELDS.filter(field => !auth?.[field]);
+  if (!Number.isFinite(Number(auth?.accessExpiresAt))) missing.push('accessExpiresAt');
+  return missing;
+}
+
 export function createAuthStore(chromeApi) {
   return {
     async get() {

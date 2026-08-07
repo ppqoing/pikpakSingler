@@ -18,8 +18,8 @@ function makeJwt(claims) {
 
 test('拒绝并列的不同 localStorage 登录快照，避免拼接 token', () => {
   const result = PikPakAuthSession.selectSnapshot([
-    ['sdk-a', JSON.stringify({ access_token: makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 }), refresh_token: 'r1', device_id: DEVICE })],
-    ['sdk-b', JSON.stringify({ access_token: makeJwt({ sub: 'u2', exp: NOW / 1000 + 600 }), refresh_token: 'r2', device_id: DEVICE })],
+    ['sdk-a', JSON.stringify({ access_token: makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 }), refresh_token: 'r1', device_id: DEVICE })],
+    ['sdk-b', JSON.stringify({ access_token: makeJwt({ sub: 'u2', client_id: 'web', exp: NOW / 1000 + 600 }), refresh_token: 'r2', device_id: DEVICE })],
   ], { now: NOW });
 
   assert.equal(result.ok, false);
@@ -27,7 +27,7 @@ test('拒绝并列的不同 localStorage 登录快照，避免拼接 token', () 
 });
 
 test('同 token 但来源身份不同的并列候选仍拒绝猜测', () => {
-  const accessToken = makeJwt({ sub: 'u1', iat: NOW / 1000, exp: NOW / 1000 + 600 });
+  const accessToken = makeJwt({ sub: 'u1', client_id: 'web', iat: NOW / 1000, exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([
     ['sdk-a', JSON.stringify({ access_token: accessToken, refresh_token: 'r1', device_id: DEVICE })],
     ['sdk-b', JSON.stringify({ access_token: accessToken, refresh_token: 'r1', device_id: DEVICE })],
@@ -63,7 +63,7 @@ test('同一 localStorage 项递归提取并选择未过期 PikPak 快照', () =
 });
 
 test('缺少同项 refresh token 时拒绝快照，不从其他项补配', () => {
-  const accessToken = makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 });
+  const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([
     ['access-only', JSON.stringify({ access_token: accessToken, device_id: DEVICE })],
     ['refresh-only', JSON.stringify({ refresh_token: 'r1' })],
@@ -73,7 +73,7 @@ test('缺少同项 refresh token 时拒绝快照，不从其他项补配', () =>
 });
 
 test('只在唯一网页设备上下文时补全同项 PikPak 快照', () => {
-  const accessToken = makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 });
+  const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([
     ['credentials', JSON.stringify({ access_token: accessToken, refresh_token: 'r1' })],
     ['device_id', DEVICE],
@@ -81,6 +81,30 @@ test('只在唯一网页设备上下文时补全同项 PikPak 快照', () => {
 
   assert.equal(result.ok, true);
   assert.equal(result.snapshot.deviceId, DEVICE);
+});
+
+test('PikPak 网页 deviceid 只同步点号后 32 位设备标识', () => {
+  const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['credentials', JSON.stringify({ access_token: accessToken, refresh_token: 'r1' })],
+    ['deviceid', `web-prefix.${DEVICE}ignored-suffix`],
+  ], { now: NOW });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.snapshot.deviceId, DEVICE);
+});
+
+test('token 已到但 API 所需上下文未齐时不保存半成品登录态', () => {
+  const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['credentials', JSON.stringify({ access_token: accessToken, refresh_token: 'r1' })],
+  ], { now: NOW });
+
+  assert.deepEqual(result, {
+    ok: false,
+    reason: 'incomplete_snapshot',
+    diagnostics: { missingFields: ['deviceId'] },
+  });
 });
 
 test('多个网页设备上下文时拒绝猜测 PikPak 快照', () => {

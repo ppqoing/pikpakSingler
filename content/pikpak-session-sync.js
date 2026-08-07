@@ -30,12 +30,23 @@
       return;
     }
     const snapshot = selected.snapshot;
-    const signature = [snapshot.accessToken, snapshot.refreshToken, snapshot.captchaToken].join('|');
+    const signature = JSON.stringify([
+      snapshot.sessionId,
+      snapshot.accessToken,
+      snapshot.refreshToken,
+      snapshot.userId,
+      snapshot.clientId,
+      snapshot.deviceId,
+      snapshot.accessExpiresAt,
+      snapshot.captchaToken,
+    ]);
     if (signature === lastSent) return;
     try {
-      await chrome.runtime.sendMessage({ type: 'TOKEN_SYNC', snapshot });
-      lastSent = signature;
-      lastIssue = '';
+      const response = await chrome.runtime.sendMessage({ type: 'TOKEN_SYNC', snapshot });
+      if (response?.ok) {
+        lastSent = signature;
+        lastIssue = '';
+      }
     } catch { /* retry during the next polling interval */ }
   }
 
