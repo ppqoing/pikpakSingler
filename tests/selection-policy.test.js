@@ -36,6 +36,15 @@ test('批量策略接受空输入并拒绝未知策略或路径排序方向', ()
   );
 });
 
+test('批量策略不会自动全选单成员组', () => {
+  const groups = [{ duplicateKey: 'single', members: [
+    { id: 'only', fullPath: '/only' },
+  ] }];
+
+  assert.deepEqual([...selectByStrategy(groups, { mode: 'first', direction: 'asc' })], []);
+  assert.deepEqual([...selectByStrategy(groups, { mode: 'non-first', direction: 'asc' })], []);
+});
+
 test('手动选择允许整组全部成员被选中', () => {
   let ids = new Set(['2']);
   ids = setManualSelection(ids, '10', true);

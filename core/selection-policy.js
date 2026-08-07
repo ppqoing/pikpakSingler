@@ -10,6 +10,9 @@ export function selectByStrategy(groups, { mode, direction }) {
 
   const selected = new Set();
   for (const group of groups) {
+    if (group.members.length < 2) {
+      continue;
+    }
     const members = group.members.toSorted((a, b) => (
       compareFullPaths(a.fullPath, b.fullPath, direction)
     ));
