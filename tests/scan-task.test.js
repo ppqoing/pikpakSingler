@@ -216,6 +216,64 @@ test('递归扫描多页、多层和空目录，缺校验值只计数不入组�
   });
 });
 
+test('默认选择失败时不发布 ready，重试成功后才完成并保留正确选择', async () => {
+  await useRepository(async ({ repository }) => {
+    const client = createRoutingClient(new Map([
+      ['|', {
+        files: [
+          rawFile('file10', { name: 'file10.mkv', hash: 'same-gcid' }),
+          rawFile('file2', { name: 'file2.mkv', hash: 'same-gcid' })
+        ],
+        nextPageToken: ''
+      }]
+    ]));
+    let rejectSelection = true;
+    let finalizeCalls = 0;
+    const repo = {
+      ...repository,
+      async replaceSelection(...args) {
+        if (rejectSelection) {
+          rejectSelection = false;
+          throw new Error('注入默认选择失败');
+        }
+        return repository.replaceSelection(...args);
+      },
+      async finalizeScan(...args) {
+        finalizeCalls += 1;
+        return repository.finalizeScan(...args);
+      }
+    };
+
+    await startNewScan({ repo, scanId: 'selection-retry', nowMs: 1_500 });
+    assert.deepEqual(
+      await processNextScanPage({ repo, client, scanId: 'selection-retry' }),
+      { state: 'continue' }
+    );
+    await assert.rejects(
+      processNextScanPage({ repo, client, scanId: 'selection-retry' }),
+      /注入默认选择失败/
+    );
+
+    assert.equal(finalizeCalls, 0);
+    assert.equal((await repository.getScan('selection-retry')).status, 'scanning');
+    assert.deepEqual(await repository.getSelectionSummary('selection-retry'), {
+      selectedCount: 0,
+      selectedBytes: 0
+    });
+
+    assert.deepEqual(
+      await processNextScanPage({ repo, client, scanId: 'selection-retry' }),
+      { state: 'complete' }
+    );
+    assert.equal(finalizeCalls, 1);
+    assert.equal((await repository.getScan('selection-retry')).status, 'ready');
+    assert.deepEqual(await repository.getSelectionSummary('selection-retry'), {
+      selectedCount: 1,
+      selectedBytes: 10
+    });
+  });
+});
+
 test('cancelRequested 在领取目录和发出请求前结束本次处理', async () => {
   await useRepository(async ({ db, repository }) => {
     await startNewScan({ repo: repository, scanId: 'cancelled-scan', nowMs: 2_000 });
@@ -237,7 +295,7 @@ test('cancelRequested 在领取目录和发出请求前结束本次处理', asyn
   });
 });
 
-test('扫描页事务失败后保留同一目录和分页令牌供下一次处理重试', async () => {
+test('扫描页事务失败后更换等价 repo facade 仍用同一目录和分页令牌重试', async () => {
   await useRepository(async ({ repository }) => {
     const client = createRoutingClient(new Map([
       ['|', {
@@ -245,7 +303,9 @@ test('扫描页事务失败后保留同一目录和分页令牌供下一次处�
         nextPageToken: ''
       }]
     ]));
-    await startNewScan({ repo: repository, scanId: 'retry-scan', nowMs: 3_000 });
+    const firstFacade = { ...repository };
+    const rebuiltFacade = { ...repository };
+    await startNewScan({ repo: firstFacade, scanId: 'retry-scan', nowMs: 3_000 });
 
     const originalPut = IDBObjectStore.prototype.put;
     let injected = false;
@@ -259,7 +319,7 @@ test('扫描页事务失败后保留同一目录和分页令牌供下一次处�
     };
     try {
       await assert.rejects(
-        processNextScanPage({ repo: repository, client, scanId: 'retry-scan' }),
+        processNextScanPage({ repo: firstFacade, client, scanId: 'retry-scan' }),
         /注入扫描页事务失败/
       );
     } finally {
@@ -270,7 +330,7 @@ test('扫描页事务失败后保留同一目录和分页令牌供下一次处�
     assert.equal((await repository.getScan('retry-scan')).missingChecksumCount, 0);
     assert.equal((await repository.getFolder('retry-scan', 'root')).state, 'processing');
     assert.deepEqual(
-      await processNextScanPage({ repo: repository, client, scanId: 'retry-scan' }),
+      await processNextScanPage({ repo: rebuiltFacade, client, scanId: 'retry-scan' }),
       { state: 'continue' }
     );
     assert.deepEqual(client.calls, [
@@ -281,8 +341,80 @@ test('扫描页事务失败后保留同一目录和分页令牌供下一次处�
     assert.equal((await repository.getScan('retry-scan')).missingChecksumCount, 1);
     assert.equal((await repository.getFolder('retry-scan', 'root')).state, 'complete');
     assert.deepEqual(
-      await processNextScanPage({ repo: repository, client, scanId: 'retry-scan' }),
+      await processNextScanPage({ repo: rebuiltFacade, client, scanId: 'retry-scan' }),
       { state: 'complete' }
     );
   });
+});
+
+test('claim 按 scanId 隔离，并在开始新扫描或取消时清理', async () => {
+  const scans = new Map([
+    ['claim-a', { id: 'claim-a', rootFolderId: 'root', cancelRequested: false }],
+    ['claim-b', { id: 'claim-b', rootFolderId: 'root', cancelRequested: false }]
+  ]);
+  const nextFolders = new Map([
+    ['claim-a', { folderId: 'old-a', fullPath: '/OldA', pageToken: 'a-page' }],
+    ['claim-b', { folderId: 'old-b', fullPath: '/OldB', pageToken: 'b-page' }]
+  ]);
+  const repo = {
+    async getScan(scanId) {
+      return scans.get(scanId);
+    },
+    async takeNextFolder(scanId) {
+      const folder = nextFolders.get(scanId) || null;
+      nextFolders.delete(scanId);
+      return folder;
+    },
+    async resetForNewScan(scan) {
+      scans.set(scan.id, scan);
+      nextFolders.set(scan.id, {
+        folderId: scan.rootFolderId,
+        fullPath: scan.rootPath,
+        pageToken: null
+      });
+      return scan;
+    }
+  };
+  const requestedParents = [];
+  const failingClient = {
+    async listFolderPage({ parentId }) {
+      requestedParents.push(parentId);
+      throw new Error('保留 claim');
+    }
+  };
+
+  await assert.rejects(
+    processNextScanPage({ repo, client: failingClient, scanId: 'claim-a' }),
+    /保留 claim/
+  );
+  await assert.rejects(
+    processNextScanPage({ repo, client: failingClient, scanId: 'claim-b' }),
+    /保留 claim/
+  );
+  assert.deepEqual(requestedParents, ['old-a', 'old-b']);
+
+  await startNewScan({ repo, scanId: 'claim-a', nowMs: 4_000 });
+  await assert.rejects(
+    processNextScanPage({ repo, client: failingClient, scanId: 'claim-a' }),
+    /保留 claim/
+  );
+  assert.equal(requestedParents.at(-1), '');
+
+  scans.get('claim-b').cancelRequested = true;
+  assert.deepEqual(
+    await processNextScanPage({ repo, client: failingClient, scanId: 'claim-b' }),
+    { state: 'cancelled' }
+  );
+  scans.get('claim-b').cancelRequested = false;
+  nextFolders.set('claim-b', { folderId: 'new-b', fullPath: '/NewB', pageToken: null });
+  await assert.rejects(
+    processNextScanPage({ repo, client: failingClient, scanId: 'claim-b' }),
+    /保留 claim/
+  );
+  assert.equal(requestedParents.at(-1), 'new-b');
+
+  scans.get('claim-a').cancelRequested = true;
+  scans.get('claim-b').cancelRequested = true;
+  await processNextScanPage({ repo, client: failingClient, scanId: 'claim-a' });
+  await processNextScanPage({ repo, client: failingClient, scanId: 'claim-b' });
 });

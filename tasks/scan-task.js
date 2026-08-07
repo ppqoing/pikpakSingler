@@ -1,10 +1,10 @@
 import { normalizeEntry } from '../core/file-metadata.js';
 
 const ROOT_FOLDER_ID = 'root';
-const claimedFolders = new WeakMap();
+const claimedFolders = new Map();
 
 export async function startNewScan({ repo, scanId, nowMs }) {
-  clearClaimedFolder(repo, scanId);
+  clearClaimedFolder(scanId);
   return repo.resetForNewScan({
     id: scanId,
     rootFolderId: ROOT_FOLDER_ID,
@@ -17,12 +17,16 @@ export async function startNewScan({ repo, scanId, nowMs }) {
 
 export async function processNextScanPage({ repo, client, scanId }) {
   const scan = await repo.getScan(scanId);
-  if (scan?.cancelRequested) return { state: 'cancelled' };
+  if (scan?.cancelRequested) {
+    clearClaimedFolder(scanId);
+    return { state: 'cancelled' };
+  }
 
-  const folder = getClaimedFolder(repo, scanId) || await claimNextFolder(repo, scanId);
+  const folder = getClaimedFolder(scanId) || await claimNextFolder(repo, scanId);
   if (!folder) {
-    await repo.finalizeScan(scanId);
     await repo.replaceSelection(scanId, 'non-first', 'asc');
+    await repo.finalizeScan(scanId);
+    clearClaimedFolder(scanId);
     return { state: 'complete' };
   }
 
@@ -44,7 +48,7 @@ export async function processNextScanPage({ repo, client, scanId }) {
     nextPageToken: page.nextPageToken,
     missingChecksumCount
   });
-  clearClaimedFolder(repo, scanId);
+  clearClaimedFolder(scanId);
   return { state: 'continue' };
 }
 
@@ -56,23 +60,14 @@ function isScannableFile(entry) {
 
 async function claimNextFolder(repo, scanId) {
   const folder = await repo.takeNextFolder(scanId);
-  if (folder) claimedFolderMap(repo).set(scanId, folder);
+  if (folder) claimedFolders.set(scanId, folder);
   return folder;
 }
 
-function getClaimedFolder(repo, scanId) {
-  return claimedFolders.get(repo)?.get(scanId);
+function getClaimedFolder(scanId) {
+  return claimedFolders.get(scanId);
 }
 
-function clearClaimedFolder(repo, scanId) {
-  claimedFolders.get(repo)?.delete(scanId);
-}
-
-function claimedFolderMap(repo) {
-  let folders = claimedFolders.get(repo);
-  if (!folders) {
-    folders = new Map();
-    claimedFolders.set(repo, folders);
-  }
-  return folders;
+function clearClaimedFolder(scanId) {
+  claimedFolders.delete(scanId);
 }
