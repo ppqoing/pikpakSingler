@@ -26,6 +26,16 @@ test('拒绝并列的不同 localStorage 登录快照，避免拼接 token', () 
   assert.equal(result.reason, 'ambiguous_snapshot');
 });
 
+test('同 token 但来源身份不同的并列候选仍拒绝猜测', () => {
+  const accessToken = makeJwt({ sub: 'u1', iat: NOW / 1000, exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['sdk-a', JSON.stringify({ access_token: accessToken, refresh_token: 'r1', device_id: DEVICE })],
+    ['sdk-b', JSON.stringify({ access_token: accessToken, refresh_token: 'r1', device_id: DEVICE })],
+  ], { now: NOW });
+
+  assert.deepEqual(result, { ok: false, reason: 'ambiguous_snapshot' });
+});
+
 test('同一 localStorage 项递归提取并选择未过期 PikPak 快照', () => {
   const accessToken = makeJwt({ sub: 'u1', client_id: 'web', iat: NOW / 1000, exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([
@@ -35,7 +45,7 @@ test('同一 localStorage 项递归提取并选择未过期 PikPak 快照', () =
   assert.deepEqual(result, {
     ok: true,
     snapshot: {
-      schemaVersion: 1,
+      schemaVersion: 2,
       platform: 'pikpak',
       accessToken,
       refreshToken: 'r1',
@@ -84,6 +94,30 @@ test('多个网页设备上下文时拒绝猜测 PikPak 快照', () => {
   assert.deepEqual(result, { ok: false, reason: 'ambiguous_device_context' });
 });
 
+test('不同 JSON 项中的设备上下文冲突时拒绝快照', () => {
+  const accessToken = makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['credentials', JSON.stringify({ access_token: accessToken, refresh_token: 'r1' })],
+    ['context-a', JSON.stringify({ device_id: DEVICE })],
+    ['context-b', JSON.stringify({ device_id: 'fedcba9876543210fedcba9876543210' })],
+  ], { now: NOW });
+
+  assert.deepEqual(result, { ok: false, reason: 'ambiguous_device_context' });
+});
+
+test('同一 JSON 项递归收集到多个设备时拒绝快照', () => {
+  const accessToken = makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['credentials', JSON.stringify({
+      access_token: accessToken,
+      refresh_token: 'r1',
+      devices: [{ device_id: DEVICE }, { device_id: 'fedcba9876543210fedcba9876543210' }],
+    })],
+  ], { now: NOW });
+
+  assert.deepEqual(result, { ok: false, reason: 'ambiguous_device_context' });
+});
+
 test('只接受 mypikpak.com 来源并对 secret 脱敏', () => {
   assert.equal(PikPakAuthSession.isAllowedSyncSender('https://mypikpak.com/drive'), true);
   assert.equal(PikPakAuthSession.isAllowedSyncSender('https://evil.example/'), false);
@@ -113,4 +147,25 @@ test('登录态存储原子保存快照和清除旧问题，并且 issue 不保�
 
   await store.clear();
   assert.deepEqual(chrome.snapshot(), {});
+});
+
+test('登录态问题按敏感 key 隐藏裸值并保留普通诊断字段', async () => {
+  const chrome = createChromeMock();
+  const store = createAuthStore(chrome);
+
+  await store.saveIssue({
+    diagnostics: {
+      refreshToken: 'r-secret',
+      deviceId: DEVICE,
+      nested: { authorization: 'Bearer secret', detail: 'ordinary detail' },
+    },
+  });
+
+  assert.deepEqual(chrome.snapshot().pikpakAuthIssue, {
+    diagnostics: {
+      refreshToken: '[凭证已隐藏]',
+      deviceId: '[凭证已隐藏]',
+      nested: { authorization: '[凭证已隐藏]', detail: 'ordinary detail' },
+    },
+  });
 });

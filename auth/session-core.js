@@ -46,13 +46,21 @@
       .map((entry) => String(entry[1] || ''))
       .filter(Boolean));
     if (deviceIds.size > 1) return { ok: false, reason: 'ambiguous_device_context' };
+    const groups = [];
     for (const entry of entries || []) {
       if (!Array.isArray(entry) || entry.length < 2 || typeof entry[1] !== 'string') continue;
       let parsed;
       try { parsed = JSON.parse(entry[1]); } catch { continue; }
       const group = { accessToken: [], refreshToken: [], userId: [], clientId: [], deviceId: [], captchaToken: [] };
       collect(parsed, group);
-      if (!group.deviceId.length && deviceIds.size === 1) group.deviceId.push([...deviceIds][0]);
+      if (group.deviceId.length > 1) return { ok: false, reason: 'ambiguous_device_context' };
+      for (const deviceId of group.deviceId) deviceIds.add(deviceId);
+      groups.push({ sourceKey: String(entry[0]), group });
+    }
+    if (deviceIds.size > 1) return { ok: false, reason: 'ambiguous_device_context' };
+    const supplementalDeviceId = [...deviceIds][0] || '';
+    for (const { sourceKey, group } of groups) {
+      if (!group.deviceId.length && supplementalDeviceId) group.deviceId.push(supplementalDeviceId);
       if (!group.refreshToken.length) continue;
       for (const accessToken of group.accessToken) {
         const claims = decodeJwt(accessToken);
@@ -63,10 +71,10 @@
           const clientId = String(claims.client_id || claims.azp || group.clientId[0] || '');
           const deviceId = group.deviceId[0] || '';
           candidates.push({
-            schemaVersion: 1, platform: 'pikpak', accessToken, refreshToken, userId, clientId, deviceId,
+            schemaVersion: 2, platform: 'pikpak', accessToken, refreshToken, userId, clientId, deviceId,
             captchaToken: group.captchaToken[0] || '', accessExpiresAt: expiresAt,
-            accessIssuedAt: Number(claims.iat || 0) * 1000, sourceKey: String(entry[0]), capturedAt: now,
-            sessionId: ['pikpak', userId, clientId, deviceId, String(entry[0])].join(':'),
+            accessIssuedAt: Number(claims.iat || 0) * 1000, sourceKey, capturedAt: now,
+            sessionId: ['pikpak', userId, clientId, deviceId, sourceKey].join(':'),
           });
         }
       }
@@ -74,7 +82,8 @@
     if (!candidates.length) return { ok: false, reason: 'missing_snapshot' };
     candidates.sort((a, b) => b.accessExpiresAt - a.accessExpiresAt || b.accessIssuedAt - a.accessIssuedAt);
     const best = candidates[0];
-    if (candidates.slice(1).some((item) => item.accessExpiresAt === best.accessExpiresAt && item.accessIssuedAt === best.accessIssuedAt && (item.accessToken !== best.accessToken || item.refreshToken !== best.refreshToken))) {
+    const identityFields = ['sessionId', 'sourceKey', 'deviceId', 'accessToken', 'refreshToken', 'captchaToken'];
+    if (candidates.slice(1).some((item) => item.accessExpiresAt === best.accessExpiresAt && item.accessIssuedAt === best.accessIssuedAt && identityFields.some((field) => item[field] !== best[field]))) {
       return { ok: false, reason: 'ambiguous_snapshot' };
     }
     return { ok: true, snapshot: best };

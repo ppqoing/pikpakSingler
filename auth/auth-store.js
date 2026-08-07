@@ -7,14 +7,18 @@ function redact(value) {
 function sanitizeIssue(issue) {
   if (!issue || typeof issue !== 'object') return { message: redact(issue) };
   if (Array.isArray(issue)) return issue.map(sanitizeIssueValue);
-  return Object.fromEntries(Object.entries(issue).map(([key, value]) => [key, sanitizeIssueValue(value)]));
+  return Object.fromEntries(Object.entries(issue).map(([key, value]) => [key, sanitizeIssueValue(value, key)]));
 }
 
-function sanitizeIssueValue(value) {
+function sanitizeIssueValue(value, key = '') {
+  const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (normalizedKey.includes('token') || normalizedKey.includes('cookie') || normalizedKey.includes('authorization') || normalizedKey === 'deviceid' || normalizedKey === 'devicesign') {
+    return '[凭证已隐藏]';
+  }
   if (typeof value === 'string') return redact(value);
   if (Array.isArray(value)) return value.map(sanitizeIssueValue);
   if (value && typeof value === 'object') return Object.fromEntries(
-    Object.entries(value).map(([key, child]) => [key, sanitizeIssueValue(child)]),
+    Object.entries(value).map(([childKey, child]) => [childKey, sanitizeIssueValue(child, childKey)]),
   );
   return value;
 }
