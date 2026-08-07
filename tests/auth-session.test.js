@@ -52,6 +52,8 @@ test('同一 localStorage 项递归提取并选择未过期 PikPak 快照', () =
       userId: 'u1',
       clientId: 'web',
       deviceId: DEVICE,
+      deviceSign: '',
+      clientVersion: '',
       captchaToken: '',
       accessExpiresAt: NOW + 600_000,
       accessIssuedAt: NOW,
@@ -62,14 +64,58 @@ test('同一 localStorage 项递归提取并选择未过期 PikPak 快照', () =
   });
 });
 
-test('缺少同项 refresh token 时拒绝快照，不从其他项补配', () => {
+test('按网页直接键补全 PikPak 设备、版本和匹配 captcha', () => {
+  const clientId = 'YUMx5nI8ZU8Ap8pm';
+  const deviceId = 'fedcba9876543210fedcba9876543210';
+  const accessToken = makeJwt({ sub: 'u1', client_id: clientId, exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['credentials_web', JSON.stringify({ access_token: accessToken, refresh_token: 'r1' })],
+    ['deviceid', `web-prefix.${deviceId}ignored-suffix`],
+    ['device_sign', `div101.${deviceId}signature`],
+    ['client_version', '1.92.68'],
+    [`captcha_${clientId}`, JSON.stringify({ token: 'ck0.web', expires_at: new Date(NOW + 300_000).toString() })]
+  ], { platform: 'pikpak', now: NOW });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.snapshot.deviceId, deviceId);
+  assert.equal(result.snapshot.clientVersion, '1.92.68');
+  assert.equal(result.snapshot.captchaToken, 'ck0.web');
+});
+
+test('有效 access token 没有 refresh token 时仍形成快照', () => {
+  const accessToken = makeJwt({ sub: 'u1', exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['credentials_web', JSON.stringify({ access_token: accessToken })],
+    ['_deviceid', 'direct-device']
+  ], { platform: 'pikpak', now: NOW });
+  assert.equal(result.ok, true);
+  assert.equal(result.snapshot.refreshToken, '');
+});
+
+test('网页直接 token 键组成同一个 direct 登录候选', () => {
+  const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
+  const result = PikPakAuthSession.selectSnapshot([
+    ['access_token', accessToken],
+    ['refresh_token', 'direct-refresh'],
+    ['device_id', DEVICE],
+  ], { platform: 'pikpak', now: NOW });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.snapshot.accessToken, accessToken);
+  assert.equal(result.snapshot.refreshToken, 'direct-refresh');
+  assert.equal(result.snapshot.deviceId, DEVICE);
+  assert.equal(result.snapshot.sourceKey, 'direct');
+});
+
+test('缺少同项 refresh token 时不从其他项补配', () => {
   const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([
     ['access-only', JSON.stringify({ access_token: accessToken, device_id: DEVICE })],
     ['refresh-only', JSON.stringify({ refresh_token: 'r1' })],
   ], { now: NOW });
 
-  assert.deepEqual(result, { ok: false, reason: 'missing_snapshot' });
+  assert.equal(result.ok, true);
+  assert.equal(result.snapshot.refreshToken, '');
 });
 
 test('只在唯一网页设备上下文时补全同项 PikPak 快照', () => {
@@ -94,7 +140,7 @@ test('PikPak 网页 deviceid 只同步点号后 32 位设备标识', () => {
   assert.equal(result.snapshot.deviceId, DEVICE);
 });
 
-test('网页未提供设备标识时保留完整凭证供后台补入稳定设备标识', () => {
+test('网页未提供设备标识时保留同项凭证且设备字段为空', () => {
   const accessToken = makeJwt({ sub: 'u1', client_id: 'web', exp: NOW / 1000 + 600 });
   const result = PikPakAuthSession.selectSnapshot([
     ['credentials', JSON.stringify({ access_token: accessToken, refresh_token: 'r1' })],
@@ -174,13 +220,11 @@ test('登录态存储原子保存快照和清除旧问题，并且 issue 不保�
   assert.deepEqual(chrome.snapshot(), {});
 });
 
-test('网页登录态缺少 deviceId 时生成并复用扩展本地稳定设备标识', async () => {
+test('网页登录态缺少 deviceId 时后台不生成替代设备标识', async () => {
   const chrome = createChromeMock();
-  let generated = 0;
   const store = createAuthStore(chrome, {
     createDeviceId() {
-      generated += 1;
-      return DEVICE;
+      throw new Error('不得生成替代设备标识');
     },
   });
   const snapshot = {
@@ -195,14 +239,44 @@ test('网页登录态缺少 deviceId 时生成并复用扩展本地稳定设备�
     accessExpiresAt: NOW + 600_000,
   };
 
-  const first = await store.prepare(snapshot);
-  const second = await store.prepare(snapshot);
+  const prepared = await store.prepare(snapshot);
 
-  assert.equal(first.deviceId, DEVICE);
-  assert.equal(first.sessionId, `pikpak:user:client:${DEVICE}:credentials`);
-  assert.equal(second.deviceId, DEVICE);
-  assert.equal(generated, 1);
-  assert.equal(chrome.snapshot().pikpakDeviceId, DEVICE);
+  assert.deepEqual(prepared, snapshot);
+  assert.equal(chrome.snapshot().pikpakDeviceId, undefined);
+});
+
+test('后台保存同一 session 的轮换 token 并保留空缺 refresh', async () => {
+  const current = {
+    sessionId: 'pikpak:user:client:device:credentials',
+    accessToken: 'old-access',
+    refreshToken: 'old-refresh',
+    captchaToken: 'ck0.old',
+    deviceId: DEVICE,
+  };
+  const chrome = createChromeMock({
+    pikpakAuth: current,
+    pikpakAuthIssue: { reason: 'old-issue' },
+  });
+  const store = createAuthStore(chrome);
+
+  await store.save({
+    ...current,
+    accessToken: 'new-access',
+    refreshToken: '',
+    captchaToken: '',
+    capturedAt: NOW,
+  });
+
+  assert.deepEqual(chrome.snapshot(), {
+    pikpakAuth: {
+      ...current,
+      accessToken: 'new-access',
+      refreshToken: 'old-refresh',
+      captchaToken: '',
+      capturedAt: NOW,
+    },
+    pikpakAuthIssue: null,
+  });
 });
 
 test('登录态问题按敏感 key 隐藏裸值并保留普通诊断字段', async () => {

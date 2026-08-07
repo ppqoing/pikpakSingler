@@ -9,6 +9,7 @@ test('token 不变但设备上下文后到时重新同步完整快照', async ()
   const sent = [];
   let deviceId = '';
   let poll;
+  let selectOptions;
   const base = {
     accessToken: 'access',
     refreshToken: 'refresh',
@@ -22,7 +23,10 @@ test('token 不变但设备上下文后到时重新同步完整快照', async ()
     localStorage: { length: 0, key() { return null; }, getItem() { return null; } },
     PikPakAuthSession: {
       isAllowedSyncSender: () => true,
-      selectSnapshot: () => ({ ok: true, snapshot: { ...base, deviceId } }),
+      selectSnapshot: (_entries, options) => {
+        selectOptions = options;
+        return { ok: true, snapshot: { ...base, deviceId } };
+      },
       redactSecrets: value => String(value),
     },
     chrome: { runtime: { async sendMessage(message) { sent.push(message); return { ok: true }; } } },
@@ -31,6 +35,8 @@ test('token 不变但设备上下文后到时重新同步完整快照', async ()
   vm.createContext(context);
   vm.runInContext(source, context);
   await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(selectOptions.platform, 'pikpak');
 
   deviceId = '0123456789abcdef0123456789abcdef';
   await poll();

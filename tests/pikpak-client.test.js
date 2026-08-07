@@ -33,18 +33,25 @@ test('登录检查只调用 about 并携带同步的网页身份', async () => {
   assert.equal(requests[0].url, 'https://api-drive.mypikpak.com/drive/v1/about');
   assert.deepEqual(requests[0].headers, {
     authorization: 'Bearer access-secret',
+    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36',
     'x-captcha-token': 'captcha-secret',
     'x-client-id': 'web-client',
     'x-device-id': 'device-secret'
   });
 });
 
-test('缺少任一 API 必需登录字段时不发送请求', async () => {
+test('缺少可选网页字段时用固定客户端访问 about', async () => {
+  const snapshot = makeAuthSnapshot({ refreshToken: '', userId: '', clientId: '' });
+  const { client, requests } = makeClient([jsonResponse({ quota: {} })], snapshot);
+
+  await client.checkLogin();
+
+  assert.equal(requests[0].headers['x-client-id'], 'YUMx5nI8ZU8Ap8pm');
+});
+
+test('缺少 API 必需登录字段时不发送请求', async () => {
   const incompleteSnapshots = [
     makeAuthSnapshot({ accessToken: '' }),
-    makeAuthSnapshot({ refreshToken: '' }),
-    makeAuthSnapshot({ userId: '' }),
-    makeAuthSnapshot({ clientId: '' }),
     makeAuthSnapshot({ deviceId: '' }),
     makeAuthSnapshot({ accessExpiresAt: Number.NaN })
   ];
@@ -160,7 +167,7 @@ test('只有 batchTrash 接受 2xx 空正文', async () => {
 });
 
 test('接近过期时只刷新一次并保存轮换后的 refresh token', async () => {
-  const expiring = makeAuthSnapshot({ accessExpiresAt: FIXED_NOW + 30_000 });
+  const expiring = makeAuthSnapshot({ clientId: '', accessExpiresAt: FIXED_NOW + 30_000 });
   const { client, requests, authStore } = makeClient([
     jsonResponse({
       access_token: 'rotated-access',
@@ -173,9 +180,10 @@ test('接近过期时只刷新一次并保存轮换后的 refresh token', async 
   await client.checkLogin();
 
   assert.equal(requests.filter(({ url }) => url.includes('/v1/auth/token')).length, 1);
-  assert.equal(requests[0].url, 'https://user.mypikpak.com/v1/auth/token?client_id=web-client');
+  assert.equal(requests[0].url, 'https://user.mypikpak.com/v1/auth/token?client_id=YUMx5nI8ZU8Ap8pm');
   assert.deepEqual(JSON.parse(requests[0].body), {
-    client_id: 'web-client',
+    client_id: 'YUMx5nI8ZU8Ap8pm',
+    client_secret: 'dbw2OtmVEeuUvIptb1Coyg',
     grant_type: 'refresh_token',
     refresh_token: 'refresh-secret'
   });
@@ -207,7 +215,7 @@ test('浏览器环境没有 Buffer 时仍从刷新后的 JWT 读取有效期', a
       return JSON.stringify(body);
     }
   });
-  const expiring = makeAuthSnapshot({ accessExpiresAt: FIXED_NOW });
+  const expiring = makeAuthSnapshot({ clientId: '', accessExpiresAt: FIXED_NOW });
   const { client, authStore } = makeClient([
     plainJsonResponse({ access_token: accessToken }),
     plainJsonResponse({ quota: { usage: '0' } })
@@ -226,7 +234,7 @@ test('浏览器环境没有 Buffer 时仍从刷新后的 JWT 读取有效期', a
 });
 
 test('刷新 invalid_grant 清除登录态并暂停认证', async () => {
-  const expiring = makeAuthSnapshot({ accessExpiresAt: FIXED_NOW });
+  const expiring = makeAuthSnapshot({ clientId: '', accessExpiresAt: FIXED_NOW });
   const { client, authStore } = makeClient([
     jsonResponse({ error: 'invalid_grant', error_description: 'refresh rejected' }, { status: 400 })
   ], expiring);
@@ -239,6 +247,66 @@ test('刷新 invalid_grant 清除登录态并暂停认证', async () => {
   });
   assert.equal(authStore.clearCount, 1);
   assert.equal(authStore.snapshot, null);
+});
+
+test('刷新请求携带网页版 client_secret', async () => {
+  const snapshot = makeAuthSnapshot({ clientId: '', accessExpiresAt: FIXED_NOW });
+  const { client, requests } = makeClient([
+    jsonResponse({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }),
+    jsonResponse({ quota: {} })
+  ], snapshot);
+
+  await client.checkLogin();
+
+  assert.deepEqual(JSON.parse(requests[0].body), {
+    client_id: 'YUMx5nI8ZU8Ap8pm',
+    client_secret: 'dbw2OtmVEeuUvIptb1Coyg',
+    grant_type: 'refresh_token',
+    refresh_token: 'refresh-secret'
+  });
+});
+
+test('error_code 9 初始化 captcha 一次后重试原请求', async () => {
+  const { client, requests, authStore } = makeClient([
+    jsonResponse({ error_code: 9 }),
+    jsonResponse({ captcha_token: 'ck0.new', expires_in: 300 }),
+    jsonResponse({ quota: {} })
+  ], makeAuthSnapshot({ clientId: '' }));
+
+  await client.checkLogin();
+
+  const init = requests.find(({ url }) => url.includes('/v1/shield/captcha/init'));
+  const captchaBody = JSON.parse(init.body);
+  assert.equal(captchaBody.captcha_token, '');
+  assert.equal(captchaBody.meta.timestamp, FIXED_NOW);
+  assert.equal(authStore.snapshot.captchaToken, 'ck0.new');
+  assert.equal(requests.filter(({ url }) => url.endsWith('/drive/v1/about')).length, 2);
+});
+
+for (const errorCode of [4122, 4121, 16]) {
+  test(`error_code ${errorCode} 只刷新一次后重试`, async () => {
+    const { client, requests } = makeClient([
+      jsonResponse({ error_code: errorCode }),
+      jsonResponse({ access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 }),
+      jsonResponse({ quota: {} })
+    ], makeAuthSnapshot({ clientId: '' }));
+
+    await client.checkLogin();
+
+    assert.equal(requests.filter(({ url }) => url.includes('/v1/auth/token')).length, 1);
+    assert.equal(requests.filter(({ url }) => url.endsWith('/drive/v1/about')).length, 2);
+  });
+}
+
+test('captcha 重试后再次 code 9 直接失败', async () => {
+  const { client, requests } = makeClient([
+    jsonResponse({ error_code: 9 }),
+    jsonResponse({ captcha_token: 'ck0.new' }),
+    jsonResponse({ error_code: 9 })
+  ], makeAuthSnapshot({ clientId: '' }));
+
+  await assert.rejects(client.checkLogin(), (error) => error.apiCode === 9);
+  assert.equal(requests.filter(({ url }) => url.includes('/shield/captcha/init')).length, 1);
 });
 
 test('API 错误在构造异常前移除所有同步凭证', async () => {

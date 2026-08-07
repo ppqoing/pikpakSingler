@@ -25,9 +25,6 @@ function sanitizeIssueValue(value, key = '') {
 
 const REQUIRED_AUTH_FIELDS = Object.freeze([
   'accessToken',
-  'refreshToken',
-  'userId',
-  'clientId',
   'deviceId',
 ]);
 
@@ -37,38 +34,31 @@ export function getMissingAuthFields(auth) {
   return missing;
 }
 
-function createRandomDeviceId() {
-  const bytes = new Uint8Array(16);
-  globalThis.crypto.getRandomValues(bytes);
-  return [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+function mergeSnapshot(current, incoming) {
+  if (!current || current.sessionId !== incoming.sessionId) return { ...incoming };
+  const accessChanged = Boolean(incoming.accessToken && incoming.accessToken !== current.accessToken);
+  const merged = { ...current };
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value !== '' && value !== undefined && value !== null) merged[key] = value;
+  }
+  if (accessChanged && !incoming.captchaToken) merged.captchaToken = '';
+  return merged;
 }
 
-export function createAuthStore(chromeApi, { createDeviceId = createRandomDeviceId } = {}) {
+export function createAuthStore(chromeApi) {
   return {
     async prepare(snapshot) {
-      if (snapshot?.deviceId) return snapshot;
-      const stored = (await chromeApi.storage.local.get('pikpakDeviceId')).pikpakDeviceId;
-      const deviceId = /^[a-f0-9]{32}$/i.test(String(stored || ''))
-        ? stored
-        : createDeviceId();
-      if (deviceId !== stored) await chromeApi.storage.local.set({ pikpakDeviceId: deviceId });
-      return {
-        ...snapshot,
-        deviceId,
-        sessionId: [
-          snapshot?.platform || 'pikpak',
-          snapshot?.userId || '',
-          snapshot?.clientId || '',
-          deviceId,
-          snapshot?.sourceKey || '',
-        ].join(':'),
-      };
+      return { ...snapshot };
     },
     async get() {
       return (await chromeApi.storage.local.get('pikpakAuth')).pikpakAuth || null;
     },
     async save(snapshot) {
-      await chromeApi.storage.local.set({ pikpakAuth: snapshot, pikpakAuthIssue: null });
+      const current = (await chromeApi.storage.local.get('pikpakAuth')).pikpakAuth || null;
+      await chromeApi.storage.local.set({
+        pikpakAuth: mergeSnapshot(current, snapshot),
+        pikpakAuthIssue: null,
+      });
     },
     async clear() {
       await chromeApi.storage.local.remove(['pikpakAuth', 'pikpakAuthIssue']);

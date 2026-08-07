@@ -18,7 +18,7 @@
   let lastSent = '';
   let lastIssue = '';
   async function sync() {
-    const selected = PikPakAuthSession.selectSnapshot(readEntries());
+    const selected = PikPakAuthSession.selectSnapshot(readEntries(), { platform: 'pikpak' });
     if (!selected.ok) {
       const issue = { reason: selected.reason };
       const signature = JSON.stringify(issue);

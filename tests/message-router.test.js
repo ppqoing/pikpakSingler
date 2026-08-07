@@ -159,6 +159,31 @@ test('不完整登录态不恢复任务且 GET_STATE 不再误报已同步', asy
   assert.deepEqual(state.authMissingFields, ['deviceId']);
 });
 
+test('缺少可选字段的有效网页快照保存后恢复认证任务', async () => {
+  const { router, calls } = createHarness();
+  const snapshot = {
+    sessionId: 'pikpak:user::device:credentials_web',
+    accessToken: 'access',
+    refreshToken: '',
+    userId: '',
+    clientId: '',
+    deviceId: 'device',
+    accessExpiresAt: 1_800_000_000_000,
+  };
+
+  assert.deepEqual(
+    await router.route(
+      { type: 'TOKEN_SYNC', snapshot },
+      { url: 'https://mypikpak.com/drive' },
+    ),
+    { ok: true },
+  );
+  assert.deepEqual(calls.slice(-2), [
+    ['save-auth', snapshot],
+    ['resume-paused-auth'],
+  ]);
+});
+
 test('每次 START_SCAN 取消旧 scan 并创建不会走 trash task 的持久 scan job', async () => {
   const { router, jobs, calls } = createHarness();
 
@@ -397,9 +422,8 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
           type: 'TOKEN_SYNC',
           snapshot: {
             ...COMPLETE_AUTH,
-            sessionId: 'pikpak:user:client::credentials',
+            sessionId: 'pikpak:user:client:device:credentials',
             sourceKey: 'credentials',
-            deviceId: '',
           },
         },
         { url: 'https://mypikpak.com/drive' },
@@ -409,11 +433,8 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
     });
 
     assert.deepEqual(response, { ok: true });
-    assert.match(stored.pikpakAuth.deviceId, /^[a-f0-9]{32}$/);
-    assert.equal(
-      stored.pikpakAuth.sessionId,
-      `pikpak:user:client:${stored.pikpakAuth.deviceId}:credentials`,
-    );
+    assert.equal(stored.pikpakAuth.deviceId, 'device');
+    assert.equal(stored.pikpakAuth.sessionId, 'pikpak:user:client:device:credentials');
   } finally {
     globalThis.indexedDB = previousIndexedDB;
     globalThis.IDBKeyRange = previousKeyRange;

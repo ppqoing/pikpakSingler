@@ -10,12 +10,19 @@ const runtimeDirectories = [
   'auth',
   'content',
   'api',
+  'lib',
   'core',
   'storage',
   'tasks',
   'background',
   'dashboard',
 ];
+const md5DocumentationUrls = new Set([
+  'https://github.com/blueimp/JavaScript-MD5',
+  'https://blueimp.net',
+  'https://opensource.org/licenses/MIT',
+  'http://pajhome.org.uk/crypt/md5',
+]);
 
 async function collectFiles(directory) {
   const entries = await readdir(resolve(projectRoot, directory), { withFileTypes: true });
@@ -89,6 +96,7 @@ test('运行时不包含永久删除、下载、遥测或 PikPak 以外的网络
     }
 
     for (const match of source.matchAll(/https?:\/\/[^\s"'`<>)]+/gi)) {
+      if (file === 'lib/md5.js' && md5DocumentationUrls.has(match[0])) continue;
       const hostname = new URL(match[0]).hostname.toLowerCase();
       assert.ok(
         hostname === 'mypikpak.com' || hostname.endsWith('.mypikpak.com'),

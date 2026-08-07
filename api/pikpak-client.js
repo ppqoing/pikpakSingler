@@ -1,8 +1,33 @@
+import '../lib/md5.js';
 import { ApiRequestError, redactApiMessage } from './errors.js';
 
 const DRIVE_BASE = 'https://api-drive.mypikpak.com';
 const USER_BASE = 'https://user.mypikpak.com';
 const REFRESH_WINDOW_MS = 60_000;
+const WEB_CLIENT_ID = 'YUMx5nI8ZU8Ap8pm';
+const WEB_CLIENT_SECRET = 'dbw2OtmVEeuUvIptb1Coyg';
+const CLIENT_VERSION = '2.0.0';
+const PACKAGE_NAME = 'mypikpak.com';
+const WEB_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/117.0.0.0 Safari/537.36';
+const ACCESS_ERROR_CODES = new Set([4122, 4121, 16]);
+
+const WEB_ALGORITHMS = [
+  'C9qPpZLN8ucRTaTiUMWYS9cQvWOE',
+  '+r6CQVxjzJV6LCV',
+  'F',
+  'pFJRC',
+  '9WXYIDGrwTCz2OiVlgZa90qpECPD6olt',
+  '/750aCr4lm/Sly/c',
+  'RB+DT/gZCrbV',
+  '',
+  'CyLsf7hdkIRxRm215hl',
+  '7xHvLi2tOYP0Y92b',
+  'ZGTXXxu8E/MIWaEDB+Sm/',
+  '1UI3',
+  'E7fP5Pfijd+7K+t6Tg/NhuLq0eEUVChpJSkrKxpO',
+  'ihtqpG6FMt65+Xk+tWUH2',
+  'NhXXU9rg4XXdzo7u5o'
+];
 
 const REVIEW_FIELDS = [
   'id',
@@ -19,6 +44,16 @@ const REVIEW_FIELDS = [
 function currentTime(now) {
   const value = typeof now === 'function' ? now() : Date.now();
   return Number(value);
+}
+
+function captchaSign(clientId, deviceId, timestamp) {
+  let value = clientId + CLIENT_VERSION + PACKAGE_NAME + deviceId + timestamp;
+  for (const algorithm of WEB_ALGORITHMS) value = globalThis.NSMD5(value + algorithm);
+  return `1.${value}`;
+}
+
+function effectiveClientId(auth) {
+  return auth?.clientId || WEB_CLIENT_ID;
 }
 
 function secretsFrom(auth) {
@@ -108,7 +143,8 @@ function safeErrorMessage(status, payload, secrets) {
 function driveHeaders(auth, withJson = false) {
   const headers = {
     Authorization: `Bearer ${auth.accessToken}`,
-    'X-Client-ID': auth.clientId
+    'User-Agent': WEB_USER_AGENT,
+    'X-Client-ID': effectiveClientId(auth)
   };
   if (auth.deviceId) headers['X-Device-ID'] = auth.deviceId;
   if (auth.captchaToken) headers['X-Captcha-Token'] = auth.captchaToken;
@@ -157,22 +193,30 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
         kind: classifyApiKind(response.status, payload),
         status: response.status,
         retryAfterMs: retryAfterMs(response, currentTime(now)),
-        reason: safeReason(response.status, payload, secrets)
+        reason: safeReason(response.status, payload, secrets),
+        apiCode: payload?.error_code
       });
     }
     return payload;
   }
 
   async function refreshAuth(auth) {
-    if (!auth.refreshToken || !auth.clientId) {
+    const clientId = effectiveClientId(auth);
+    if (!auth.refreshToken) {
       throw new ApiRequestError('PikPak login state is incomplete', {
         kind: 'auth',
         reason: 'missing-refresh-context'
       });
     }
+    if (clientId !== WEB_CLIENT_ID) {
+      throw new ApiRequestError('PikPak client identity is incompatible with the web client', {
+        kind: 'auth',
+        reason: 'client-mismatch'
+      });
+    }
 
     const url = new URL('/v1/auth/token', USER_BASE);
-    url.searchParams.set('client_id', auth.clientId);
+    url.searchParams.set('client_id', clientId);
 
     let payload;
     try {
@@ -180,7 +224,8 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          client_id: auth.clientId,
+          client_id: clientId,
+          client_secret: WEB_CLIENT_SECRET,
           grant_type: 'refresh_token',
           refresh_token: auth.refreshToken
         })
@@ -221,9 +266,6 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
     const expiresAt = Number(auth?.accessExpiresAt);
     if (
       !auth?.accessToken
-      || !auth?.refreshToken
-      || !auth?.userId
-      || !auth?.clientId
       || !auth?.deviceId
       || !Number.isFinite(expiresAt)
     ) {
@@ -239,13 +281,75 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
     return auth;
   }
 
+  async function refreshCaptcha(action, auth) {
+    const clientId = effectiveClientId(auth);
+    if (clientId !== WEB_CLIENT_ID) {
+      throw new ApiRequestError('PikPak client identity is incompatible with the web client', {
+        kind: 'auth',
+        reason: 'client-mismatch'
+      });
+    }
+
+    const timestamp = currentTime(now);
+    const url = new URL('/v1/shield/captcha/init', USER_BASE);
+    url.searchParams.set('client_id', clientId);
+    const payload = await requestJson(url, {
+      method: 'POST',
+      headers: driveHeaders(auth, true),
+      body: JSON.stringify({
+        action,
+        captcha_token: '',
+        client_id: clientId,
+        device_id: auth.deviceId,
+        meta: {
+          client_version: CLIENT_VERSION,
+          package_name: PACKAGE_NAME,
+          user_id: auth.userId || '',
+          timestamp,
+          captcha_sign: captchaSign(clientId, auth.deviceId, timestamp)
+        },
+        redirect_uri: 'xlaccsdk01://xbase.cloud/callback?state=harbor'
+      })
+    }, auth);
+
+    if (payload.url || !payload.captcha_token) {
+      throw new ApiRequestError('PikPak captcha initialization requires web verification', {
+        kind: 'captcha',
+        reason: 'captcha-init-failed'
+      });
+    }
+
+    const nextAuth = { ...auth, captchaToken: payload.captcha_token, capturedAt: currentTime(now) };
+    await authStore.save(nextAuth);
+    return nextAuth;
+  }
+
   async function driveRequest(path, { method = 'GET', body, allowEmpty = false } = {}) {
-    const auth = await getUsableAuth();
-    return requestJson(new URL(path, DRIVE_BASE), {
-      method,
-      headers: driveHeaders(auth, body !== undefined),
-      ...(body === undefined ? {} : { body: JSON.stringify(body) })
-    }, auth, { allowEmpty });
+    let auth = await getUsableAuth();
+    let refreshedAccess = false;
+    let refreshedCaptcha = false;
+
+    while (true) {
+      try {
+        return await requestJson(new URL(path, DRIVE_BASE), {
+          method,
+          headers: driveHeaders(auth, body !== undefined),
+          ...(body === undefined ? {} : { body: JSON.stringify(body) })
+        }, auth, { allowEmpty });
+      } catch (error) {
+        if (!refreshedAccess && error instanceof ApiRequestError && ACCESS_ERROR_CODES.has(error.apiCode)) {
+          auth = await refreshAuth(auth);
+          refreshedAccess = true;
+          continue;
+        }
+        if (!refreshedCaptcha && error instanceof ApiRequestError && error.apiCode === 9) {
+          auth = await refreshCaptcha(`${method}:${path}`, auth);
+          refreshedCaptcha = true;
+          continue;
+        }
+        throw error;
+      }
+    }
   }
 
   return {

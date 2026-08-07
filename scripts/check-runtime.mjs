@@ -9,6 +9,7 @@ const runtimeDirectories = [
   'auth',
   'content',
   'api',
+  'lib',
   'core',
   'storage',
   'tasks',
@@ -30,6 +31,12 @@ const forbiddenPatterns = [
   ['浏览器遥测接口 sendBeacon', /\bsendBeacon\b/i],
   ['常见遥测服务', /(?:google-analytics|sentry\.io|segment\.io|api\.mixpanel\.com|amplitude\.com)/i],
 ];
+const md5DocumentationUrls = new Set([
+  'https://github.com/blueimp/JavaScript-MD5',
+  'https://blueimp.net',
+  'https://opensource.org/licenses/MIT',
+  'http://pajhome.org.uk/crypt/md5',
+]);
 
 async function collectFiles(directory) {
   const absoluteDirectory = resolve(projectRoot, directory);
@@ -44,6 +51,8 @@ async function collectFiles(directory) {
 
 function assertAllowedUrls(source, file) {
   for (const match of source.matchAll(/https?:\/\/[^\s"'`<>)]+/gi)) {
+    if (relative(projectRoot, file).replaceAll('\\', '/') === 'lib/md5.js'
+      && md5DocumentationUrls.has(match[0])) continue;
     const hostname = new URL(match[0]).hostname.toLowerCase();
     assert.ok(
       hostname === 'mypikpak.com' || hostname.endsWith('.mypikpak.com'),

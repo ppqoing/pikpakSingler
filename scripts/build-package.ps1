@@ -54,6 +54,7 @@ $runtimeItems = @(
   'auth',
   'content',
   'api',
+  'lib',
   'core',
   'storage',
   'tasks',
