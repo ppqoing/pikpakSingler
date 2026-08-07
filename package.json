@@ -4,7 +4,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "check": "node scripts/check-runtime.mjs && node --test",
+    "package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-package.ps1"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.5"
