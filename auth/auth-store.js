@@ -6,7 +6,7 @@ function redact(value) {
 
 function sanitizeIssue(issue) {
   if (!issue || typeof issue !== 'object') return { message: redact(issue) };
-  if (Array.isArray(issue)) return issue.map(sanitizeIssueValue);
+  if (Array.isArray(issue)) return issue.map((child) => sanitizeIssueValue(child));
   return Object.fromEntries(Object.entries(issue).map(([key, value]) => [key, sanitizeIssueValue(value, key)]));
 }
 
@@ -16,7 +16,7 @@ function sanitizeIssueValue(value, key = '') {
     return '[凭证已隐藏]';
   }
   if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map(sanitizeIssueValue);
+  if (Array.isArray(value)) return value.map((child) => sanitizeIssueValue(child));
   if (value && typeof value === 'object') return Object.fromEntries(
     Object.entries(value).map(([childKey, child]) => [childKey, sanitizeIssueValue(child, childKey)]),
   );

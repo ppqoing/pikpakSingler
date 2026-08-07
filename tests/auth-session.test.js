@@ -169,3 +169,23 @@ test('登录态问题按敏感 key 隐藏裸值并保留普通诊断字段', asy
     },
   });
 });
+
+test('登录态问题保留顶层普通数组且不会把数组 index 当作 key', async () => {
+  const chrome = createChromeMock();
+  const store = createAuthStore(chrome);
+
+  await store.saveIssue(['ordinary detail', { code: 'retry_later' }]);
+
+  assert.deepEqual(chrome.snapshot().pikpakAuthIssue, ['ordinary detail', { code: 'retry_later' }]);
+});
+
+test('登录态问题在数组对象内仍按敏感 key 隐藏裸 token', async () => {
+  const chrome = createChromeMock();
+  const store = createAuthStore(chrome);
+
+  await store.saveIssue({ diagnostics: [{ refreshToken: 'r-secret', detail: 'ordinary detail' }] });
+
+  assert.deepEqual(chrome.snapshot().pikpakAuthIssue, {
+    diagnostics: [{ refreshToken: '[凭证已隐藏]', detail: 'ordinary detail' }],
+  });
+});
