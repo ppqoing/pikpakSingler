@@ -114,8 +114,8 @@ export function createDedupRepository(db) {
           const existing = await requestResult(files.get([page.scanId, entry.id]));
           await requestResult(files.put({ ...entry, scanId: page.scanId }));
           if (!existing) fileIncrement += 1;
-          missingChecksumDelta += Number(!entry.duplicateKey)
-            - Number(Boolean(existing) && !existing.duplicateKey);
+          missingChecksumDelta += Number(!entry.checksum)
+            - Number(Boolean(existing) && !existing.checksum);
           await replaceDuplicateMembership(groups, page.scanId, existing, entry);
         }
 

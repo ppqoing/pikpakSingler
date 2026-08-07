@@ -241,6 +241,43 @@ test('缺失校验计数按文件 previous/current 差量更新且页面重放�
   });
 });
 
+test('有 checksum 但大小无效不算缺失且元数据往返重放保持幂等', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan());
+    const checksumWithoutSize = {
+      scanId: 'scan-1', folderId: 'root', nextPageToken: 'cursor-1',
+      missingChecksumCount: 0,
+      entries: [makeFile('checksum-without-size', {
+        checksum: { type: 'md5', value: 'HAS-CHECKSUM' },
+        sizeBytes: null,
+        duplicateKey: null
+      })]
+    };
+
+    await repository.commitScanPage(checksumWithoutSize);
+    await repository.commitScanPage(checksumWithoutSize);
+    assert.equal((await repository.getScan('scan-1')).missingChecksumCount, 0);
+
+    const missingChecksum = {
+      ...checksumWithoutSize,
+      nextPageToken: 'cursor-2',
+      missingChecksumCount: 1,
+      entries: [makeFile('checksum-without-size', {
+        checksum: null,
+        sizeBytes: null,
+        duplicateKey: null
+      })]
+    };
+    await repository.commitScanPage(missingChecksum);
+    await repository.commitScanPage(missingChecksum);
+    assert.equal((await repository.getScan('scan-1')).missingChecksumCount, 1);
+
+    await repository.commitScanPage({ ...checksumWithoutSize, nextPageToken: null });
+    await repository.commitScanPage({ ...checksumWithoutSize, nextPageToken: null });
+    assert.equal((await repository.getScan('scan-1')).missingChecksumCount, 0);
+  });
+});
+
 test('相同扫描页重复提交不重复累计文件、目录和分组', async () => {
   await useRepository(async ({ db, repository }) => {
     await repository.resetForNewScan(makeScan());
