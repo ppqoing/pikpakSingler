@@ -1,0 +1,175 @@
+import { redactApiMessage } from '../api/errors.js';
+
+const ALARM_PREFIX = 'pikpak-job:';
+const WATCHDOG_MS = 30_000;
+const TERMINAL_STATUS = new Set(['completed', 'cancelled', 'failed', 'paused-auth']);
+
+export function createTaskRunner({
+  repo,
+  client,
+  alarms,
+  processNextScanPage,
+  processNextTrashBatch,
+  classifyRetry,
+  now = Date.now,
+  schedule = callback => setTimeout(callback, 0),
+}) {
+  const running = new Set();
+  const pendingWake = new Set();
+
+  return { pump, wake, cancel, recover, resumePausedAuth, handleAlarm };
+
+  async function pump(jobId) {
+    if (running.has(jobId)) return { state: 'already-running' };
+    running.add(jobId);
+    try {
+      let job = await repo.getJob(jobId);
+      if (!job) return { state: 'missing' };
+      if (TERMINAL_STATUS.has(job.status)) return { state: job.status };
+
+      const nowMs = Number(now());
+      if (job.status === 'retry-wait' && Number(job.nextRetryAt) > nowMs) {
+        await createAlarm(jobId, Number(job.nextRetryAt));
+        return { state: 'retry-wait' };
+      }
+
+      const watchdogAt = nowMs + WATCHDOG_MS;
+      job = await repo.updateJob(jobId, { status: 'running', watchdogAt });
+      await createAlarm(jobId, watchdogAt);
+
+      let result;
+      try {
+        result = await processOne(job);
+      } catch (error) {
+        const current = await repo.getJob(jobId);
+        if (current?.status === 'cancelled') {
+          await clearAlarm(jobId);
+          return { state: 'cancelled' };
+        }
+        return handleFailure(current || job, error);
+      }
+
+      const current = await repo.getJob(jobId);
+      if (current?.status === 'cancelled') {
+        await clearAlarm(jobId);
+        return { state: 'cancelled' };
+      }
+      if (result?.state === 'continue') {
+        await repo.updateJob(jobId, {
+          status: 'running',
+          attempt: 0,
+          nextRetryAt: null,
+          lastError: null,
+        });
+        wake(jobId);
+        return { state: 'continue' };
+      }
+      const status = result?.state === 'cancelled' ? 'cancelled' : 'completed';
+      await repo.updateJob(jobId, {
+        status,
+        attempt: 0,
+        nextRetryAt: null,
+        watchdogAt: null,
+        lastError: null,
+      });
+      await clearAlarm(jobId);
+      return { state: status };
+    } finally {
+      running.delete(jobId);
+    }
+  }
+
+  function wake(jobId) {
+    if (pendingWake.has(jobId)) return { state: 'already-scheduled' };
+    pendingWake.add(jobId);
+    schedule(() => {
+      pendingWake.delete(jobId);
+      return pump(jobId);
+    }, 0);
+    return { state: 'scheduled' };
+  }
+
+  async function cancel(jobId) {
+    const job = await repo.getJob(jobId);
+    if (!job || ['completed', 'cancelled'].includes(job.status)) return job || null;
+    const cancelled = await repo.cancelJob(jobId);
+    await clearAlarm(jobId);
+    return cancelled;
+  }
+
+  async function recover() {
+    for (const job of await repo.listResumableJobs()) {
+      if (job.status === 'retry-wait' && Number(job.nextRetryAt) > Number(now())) {
+        await createAlarm(job.id, Number(job.nextRetryAt));
+      } else if (['pending', 'running', 'retry-wait'].includes(job.status)) {
+        wake(job.id);
+      }
+    }
+  }
+
+  async function resumePausedAuth() {
+    for (const listed of await repo.listResumableJobs()) {
+      const job = await repo.getJob(listed.id);
+      if (job?.status !== 'paused-auth') continue;
+      await repo.updateJob(job.id, {
+        status: 'pending',
+        nextRetryAt: null,
+        watchdogAt: null,
+        lastError: null,
+      });
+      wake(job.id);
+    }
+  }
+
+  async function handleAlarm(alarm) {
+    const name = String(alarm?.name || '');
+    if (!name.startsWith(ALARM_PREFIX)) return { state: 'ignored' };
+    return pump(name.slice(ALARM_PREFIX.length));
+  }
+
+  function processOne(job) {
+    if (job.type === 'scan') {
+      return processNextScanPage({ repo, client, scanId: job.scanId || job.id });
+    }
+    if (job.type === 'trash') {
+      return processNextTrashBatch({ repo, client, jobId: job.id });
+    }
+    throw Object.assign(new Error('未知任务类型'), { reason: 'unknown-job-type' });
+  }
+
+  async function handleFailure(job, error) {
+    const attempt = Math.max(0, Number(job.attempt) || 0);
+    const decision = classifyRetry(error, { attempt, nowMs: Number(now()) });
+    const lastError = redactApiMessage(decision.reason || error?.reason || error?.message || 'task-error');
+
+    if (decision.kind === 'retry') {
+      await repo.updateJob(job.id, {
+        status: 'retry-wait',
+        attempt: attempt + 1,
+        nextRetryAt: decision.nextRetryAt,
+        watchdogAt: null,
+        lastError,
+      });
+      await createAlarm(job.id, decision.nextRetryAt);
+      return { state: 'retry-wait' };
+    }
+
+    const status = decision.kind === 'pause-auth' ? 'paused-auth' : 'failed';
+    await repo.updateJob(job.id, {
+      status,
+      nextRetryAt: null,
+      watchdogAt: null,
+      lastError,
+    });
+    await clearAlarm(job.id);
+    return { state: status };
+  }
+
+  function createAlarm(jobId, when) {
+    return Promise.resolve(alarms.create(`${ALARM_PREFIX}${jobId}`, { when }));
+  }
+
+  function clearAlarm(jobId) {
+    return Promise.resolve(alarms.clear(`${ALARM_PREFIX}${jobId}`));
+  }
+}
