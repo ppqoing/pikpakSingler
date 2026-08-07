@@ -9,7 +9,8 @@ import {
   createAuthStore,
   createFetchHarness,
   jsonResponse,
-  makeAuthSnapshot
+  makeAuthSnapshot,
+  textResponse
 } from './helpers/pikpak-fixtures.js';
 
 function makeClient(steps, snapshot = makeAuthSnapshot()) {
@@ -100,8 +101,12 @@ test('列表请求只读取非回收站完整条目并保持分页令牌', async
   assert.equal(url.searchParams.get('page_token'), 'next-1');
   assert.equal(url.searchParams.get('limit'), '500');
   assert.equal(url.searchParams.get('with_audit'), 'true');
-  assert.equal(url.searchParams.get('phase'), 'PHASE_TYPE_COMPLETE');
-  assert.equal(url.searchParams.get('trashed'), 'false');
+  assert.deepEqual(JSON.parse(url.searchParams.get('filters')), {
+    phase: { eq: 'PHASE_TYPE_COMPLETE' },
+    trashed: { eq: false }
+  });
+  assert.equal(url.searchParams.has('phase'), false);
+  assert.equal(url.searchParams.has('trashed'), false);
   assert.doesNotMatch(requests[0].url, /download|content_link|media/);
 });
 
@@ -146,6 +151,12 @@ test('移入回收站只调用 batchTrash', async () => {
   assert.match(requests[0].url, /\/drive\/v1\/files:batchTrash$/);
   assert.deepEqual(JSON.parse(requests[0].body), { ids: ['f1', 'f2'] });
   assert.doesNotMatch(requests[0].url, /batchDelete|empty|purge/i);
+});
+
+test('只有 batchTrash 接受 2xx 空正文', async () => {
+  const { client } = makeClient([textResponse('', { status: 204 })]);
+
+  assert.deepEqual(await client.trashFiles(['f1']), {});
 });
 
 test('接近过期时只刷新一次并保存轮换后的 refresh token', async () => {
@@ -248,6 +259,99 @@ test('API 错误在构造异常前移除所有同步凭证', async () => {
     }
     return true;
   });
+});
+
+test('响应正文读取失败转换为可无限重试的 network 错误', async () => {
+  const { client } = makeClient([
+    textResponse(new Error('stream failed with access-secret'))
+  ]);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.kind, 'network');
+    assert.equal(error.reason, 'response-read-error');
+    assert.equal(classifyRetry(error, { attempt: 20, nowMs: FIXED_NOW }).kind, 'retry');
+    assert.doesNotMatch(error.message, /access-secret|stream failed/);
+    return true;
+  });
+});
+
+test('about、list 和 get 的 2xx 空正文不会静默成功', async () => {
+  const operations = [
+    (client) => client.checkLogin(),
+    (client) => client.listFolderPage({ parentId: 'root' }),
+    (client) => client.getFile('f1')
+  ];
+
+  for (const invoke of operations) {
+    const { client } = makeClient([textResponse('')]);
+    await assert.rejects(invoke(client), (error) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.kind, 'network');
+      assert.equal(error.reason, 'empty-response');
+      assert.equal(classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }).kind, 'retry');
+      return true;
+    });
+  }
+});
+
+test('about、list 和 get 的 2xx 非法 JSON 不会静默成功', async () => {
+  const operations = [
+    (client) => client.checkLogin(),
+    (client) => client.listFolderPage({ parentId: 'root' }),
+    (client) => client.getFile('f1')
+  ];
+
+  for (const invoke of operations) {
+    const { client } = makeClient([textResponse('{not-json')]);
+    await assert.rejects(invoke(client), (error) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.kind, 'network');
+      assert.equal(error.reason, 'invalid-json-response');
+      assert.equal(classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }).kind, 'retry');
+      assert.doesNotMatch(error.message, /not-json/);
+      return true;
+    });
+  }
+});
+
+test('Retry-After HTTP-date 支持未来、过期并忽略非法值', async () => {
+  const cases = [
+    {
+      value: new Date(FIXED_NOW + 120_000).toUTCString(),
+      expectedRetryAfterMs: 120_000,
+      expectedDelayMs: 120_000
+    },
+    {
+      value: new Date(FIXED_NOW - 120_000).toUTCString(),
+      expectedRetryAfterMs: 0,
+      expectedDelayMs: 0
+    },
+    {
+      value: 'not-a-date',
+      expectedRetryAfterMs: undefined,
+      expectedDelayMs: 5_000
+    }
+  ];
+
+  for (const testCase of cases) {
+    const { client } = makeClient([
+      jsonResponse({ error: 'rate_limited' }, {
+        status: 429,
+        headers: { 'Retry-After': testCase.value }
+      })
+    ]);
+
+    await assert.rejects(client.checkLogin(), (error) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.retryAfterMs, testCase.expectedRetryAfterMs);
+      assert.equal(
+        classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }).delayMs,
+        testCase.expectedDelayMs
+      );
+      return true;
+    });
+  }
 });
 
 test('fetch 网络失败转换为可分类的 network 错误且不泄露原异常', async () => {

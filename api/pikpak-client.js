@@ -44,13 +44,37 @@ function retryAfterMs(response, nowMs) {
   return Number.isFinite(retryAt) ? Math.max(0, retryAt - nowMs) : undefined;
 }
 
-async function readJson(response) {
-  const text = await response.text();
-  if (!text) return {};
+function invalidResponseError(reason, status) {
+  const messages = {
+    'response-read-error': 'PikPak response body could not be read',
+    'empty-response': 'PikPak response body was empty',
+    'invalid-json-response': 'PikPak response body was not valid JSON'
+  };
+  return new ApiRequestError(messages[reason], {
+    kind: 'network',
+    status,
+    reason
+  });
+}
+
+async function readJson(response, { allowEmpty = false } = {}) {
+  let text;
+  try {
+    text = await response.text();
+  } catch {
+    throw invalidResponseError('response-read-error', response.status);
+  }
+
+  if (!text) {
+    if (!response.ok || allowEmpty) return {};
+    throw invalidResponseError('empty-response', response.status);
+  }
+
   try {
     return JSON.parse(text);
   } catch {
-    return {};
+    if (!response.ok) return {};
+    throw invalidResponseError('invalid-json-response', response.status);
   }
 }
 
@@ -113,7 +137,7 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
     throw new TypeError('authStore must provide get/save/clear');
   }
 
-  async function requestJson(url, init, auth) {
+  async function requestJson(url, init, auth, { allowEmpty = false } = {}) {
     let response;
     try {
       response = await fetchImpl(url, { credentials: 'omit', ...init });
@@ -124,7 +148,7 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
       });
     }
 
-    const payload = await readJson(response);
+    const payload = await readJson(response, { allowEmpty });
     if (!response.ok || payloadHasError(payload)) {
       const secrets = secretsFrom(auth);
       throw new ApiRequestError(safeErrorMessage(response.status, payload, secrets), {
@@ -213,13 +237,13 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
     return auth;
   }
 
-  async function driveRequest(path, { method = 'GET', body } = {}) {
+  async function driveRequest(path, { method = 'GET', body, allowEmpty = false } = {}) {
     const auth = await getUsableAuth();
     return requestJson(new URL(path, DRIVE_BASE), {
       method,
       headers: driveHeaders(auth, body !== undefined),
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
-    }, auth);
+    }, auth, { allowEmpty });
   }
 
   return {
@@ -233,8 +257,10 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
       url.searchParams.set('parent_id', String(parentId || ''));
       url.searchParams.set('limit', '500');
       url.searchParams.set('with_audit', 'true');
-      url.searchParams.set('phase', 'PHASE_TYPE_COMPLETE');
-      url.searchParams.set('trashed', 'false');
+      url.searchParams.set('filters', JSON.stringify({
+        phase: { eq: 'PHASE_TYPE_COMPLETE' },
+        trashed: { eq: false }
+      }));
       if (pageToken) url.searchParams.set('page_token', String(pageToken));
 
       const page = await driveRequest(`${url.pathname}${url.search}`);
@@ -255,7 +281,8 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
       }
       return driveRequest('/drive/v1/files:batchTrash', {
         method: 'PATCH',
-        body: { ids: fileIds }
+        body: { ids: fileIds },
+        allowEmpty: true
       });
     }
   };

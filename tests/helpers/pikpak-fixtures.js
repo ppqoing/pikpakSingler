@@ -57,6 +57,18 @@ export function jsonResponse(body, { status = 200, headers = {} } = {}) {
   });
 }
 
+export function textResponse(body, { status = 200, headers = {} } = {}) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers(headers),
+    async text() {
+      if (body instanceof Error) throw body;
+      return body;
+    }
+  };
+}
+
 export function createFetchHarness(steps) {
   const requests = [];
   let cursor = 0;
