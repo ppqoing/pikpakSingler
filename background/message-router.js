@@ -12,6 +12,7 @@ const ALLOWED_MESSAGES = new Set([
   'CANCEL_JOB',
   'SET_SORT_DIRECTION',
   'APPLY_SELECTION_STRATEGY',
+  'CLEAR_SELECTION',
   'SET_FILE_SELECTION',
   'LIST_GROUPS',
   'GET_DELETE_PREVIEW',
@@ -109,6 +110,8 @@ export function createMessageRouter({
         return setSortDirection(message.direction);
       case 'APPLY_SELECTION_STRATEGY':
         return applySelectionStrategy(message);
+      case 'CLEAR_SELECTION':
+        return clearSelection(message);
       case 'SET_FILE_SELECTION':
         return setFileSelection(message);
       case 'LIST_GROUPS':
@@ -181,6 +184,13 @@ export function createMessageRouter({
     const scanId = requiredString(message.scanId || state.activeScanId, 'scanId');
     const direction = message.direction || state.sortDirection || 'asc';
     const selection = await repo.replaceSelection(scanId, message.mode, direction);
+    return { ok: true, selection };
+  }
+
+  async function clearSelection(message) {
+    const state = await settings.get();
+    const scanId = requiredString(message.scanId || state.activeScanId, 'scanId');
+    const selection = await repo.clearSelection(scanId);
     return { ok: true, selection };
   }
 

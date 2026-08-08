@@ -31,6 +31,7 @@ function createHarness(overrides = {}) {
     async getScan(scanId) { return { id: scanId, status: 'scanning' }; },
     async getJob(jobId) { return jobs.find(job => job.id === jobId) || null; },
     async replaceSelection(...args) { calls.push(['replace-selection', ...args]); return { selectedCount: 2, selectedBytes: 30 }; },
+    async clearSelection(scanId) { calls.push(['clear-selection', scanId]); return { selectedCount: 0, selectedBytes: 0 }; },
     async setManualSelection(...args) { calls.push(['manual-selection', ...args]); },
     async listGroupsPage(query) { calls.push(['list-groups', query]); return { groups: [], nextCursor: null }; },
     async getSelectionSummary(scanId) { calls.push(['selection-summary', scanId]); return { selectedCount: 2, selectedBytes: 30 }; },
@@ -212,6 +213,10 @@ test('状态、选择、列表、预览和删除消息都路由到明确能力',
     await router.route({ type: 'APPLY_SELECTION_STRATEGY', mode: 'non-first' }, {}),
     { ok: true, selection: { selectedCount: 2, selectedBytes: 30 } },
   );
+  assert.deepEqual(
+    await router.route({ type: 'CLEAR_SELECTION' }, {}),
+    { ok: true, selection: { selectedCount: 0, selectedBytes: 0 } },
+  );
   assert.deepEqual(await router.route({ type: 'SET_FILE_SELECTION', fileId: 'f1', selected: true }, {}), { ok: true });
   assert.deepEqual(
     await router.route({ type: 'LIST_GROUPS', afterDuplicateKey: 'g0', limit: 10 }, {}),
@@ -229,6 +234,7 @@ test('状态、选择、列表、预览和删除消息都路由到明确能力',
 
   assert.ok(calls.some(call => call[0] === 'recover'));
   assert.ok(calls.some(call => call[0] === 'replace-selection' && call[1] === 'scan-current' && call[2] === 'non-first' && call[3] === 'desc'));
+  assert.ok(calls.some(call => call[0] === 'clear-selection' && call[1] === 'scan-current'));
   assert.ok(calls.some(call => call[0] === 'manual-selection' && call[2] === 'f1' && call[3] === true));
   assert.ok(calls.some(call => call[0] === 'requeue-failed' && call[1] === 'trash-1'));
 });

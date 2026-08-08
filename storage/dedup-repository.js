@@ -17,6 +17,7 @@ export function createDedupRepository(db) {
     getScan,
     finalizeScan,
     replaceSelection,
+    clearSelection,
     setManualSelection,
     getSelectionSummary,
     listGroupsPage,
@@ -237,6 +238,25 @@ export function createDedupRepository(db) {
     if (pending.length) await writeSelectionChunk(scanId, generation, pending);
     await finishSelectionBuild(scanId, generation);
     return getSelectionSummary(scanId);
+  }
+
+  async function clearSelection(scanId) {
+    return runTransaction(db, ['scanRuns', 'selection'], 'readwrite', async transaction => {
+      const scans = transaction.objectStore('scanRuns');
+      const scan = await requestResult(scans.get(scanId));
+      if (!scan) throw new Error('扫描不存在');
+      const selectionGeneration = (scan.selectionGeneration || 0) + 1;
+      await eachCursor(
+        transaction.objectStore('selection').index('byScan').openCursor(IDBKeyRange.only(scanId)),
+        cursor => cursor.delete()
+      );
+      await requestResult(scans.put({
+        ...scan,
+        selectionState: 'ready',
+        selectionGeneration
+      }));
+      return { selectedCount: 0, selectedBytes: 0 };
+    });
   }
 
   async function setManualSelection(scanId, fileId, selected) {

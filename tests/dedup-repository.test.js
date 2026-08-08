@@ -427,6 +427,36 @@ test('批量选择替换旧选择且手工选择更新汇总', async () => {
   });
 });
 
+test('取消全部选择原子清空汇总并保持 ready', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: null,
+      entries: [
+        makeFile('a1', { duplicateKey: 'g-a', fullPath: '/a/1', sizeBytes: 10 }),
+        makeFile('a2', { duplicateKey: 'g-a', fullPath: '/a/2', sizeBytes: 20 }),
+        makeFile('b1', { duplicateKey: 'g-b', fullPath: '/b/1', sizeBytes: 30 }),
+        makeFile('b2', { duplicateKey: 'g-b', fullPath: '/b/2', sizeBytes: 40 })
+      ]
+    });
+    await repository.finalizeScan('scan-1');
+    await repository.replaceSelection('scan-1', 'non-first', 'asc');
+    const before = await repository.getScan('scan-1');
+
+    assert.deepEqual(await repository.clearSelection('scan-1'), {
+      selectedCount: 0,
+      selectedBytes: 0
+    });
+    assert.deepEqual(await repository.getSelectionSummary('scan-1'), {
+      selectedCount: 0,
+      selectedBytes: 0
+    });
+    const after = await repository.getScan('scan-1');
+    assert.equal(after.selectionState, 'ready');
+    assert.equal(after.selectionGeneration, before.selectionGeneration + 1);
+  });
+});
+
 test('批量选择构建期间拒绝创建任务并在 ready 后冻结完整选择', async () => {
   await useRepository(async ({ repository }) => {
     await repository.resetForNewScan(makeScan());
