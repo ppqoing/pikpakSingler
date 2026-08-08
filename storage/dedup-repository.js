@@ -3,6 +3,14 @@ import { getDatabaseKeyRange } from './db.js';
 
 const GROUP_PAGE_LIMIT = 100;
 const SELECTION_WRITE_CHUNK = 500;
+const RESULT_COUNT_VERSION = 2;
+const SKIPPED_TRASH_STATUSES = new Set([
+  'missing',
+  'already-trashed',
+  'kind-changed',
+  'size-changed',
+  'checksum-changed'
+]);
 
 export function createDedupRepository(db) {
   const IDBKeyRange = getDatabaseKeyRange(db);
@@ -311,7 +319,14 @@ export function createDedupRepository(db) {
 
   async function createTrashJob(job) {
     if (!job?.id || !job.scanId) throw new TypeError('删除任务参数无效');
-    const stored = { processedCount: 0, failedCount: 0, status: 'pending', ...job };
+    const stored = {
+      processedCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      status: 'pending',
+      ...job,
+      resultCountVersion: RESULT_COUNT_VERSION
+    };
     return runTransaction(
       db,
       ['scanRuns', 'jobs', 'selection', 'files', 'trashResults'],
@@ -364,6 +379,7 @@ export function createDedupRepository(db) {
       const trashResults = transaction.objectStore('trashResults');
       let processedDelta = 0;
       let failedDelta = 0;
+      let skippedDelta = 0;
       for (const result of results) {
         if (!result.fileId) throw new TypeError('删除结果缺少文件标识');
         const key = [jobId, result.fileId];
@@ -375,12 +391,16 @@ export function createDedupRepository(db) {
           - Number(isProcessedResult(previous?.status));
         failedDelta += Number(isFailedResult(storedResult.status))
           - Number(isFailedResult(previous?.status));
+        skippedDelta += Number(isSkippedResult(storedResult.status))
+          - Number(isSkippedResult(previous?.status));
         await requestResult(trashResults.put({ ...previous, ...storedResult, jobId }));
       }
       const updated = {
         ...job,
         processedCount: Math.max(0, (job.processedCount || 0) + processedDelta),
-        failedCount: Math.max(0, (job.failedCount || 0) + failedDelta)
+        failedCount: Math.max(0, (job.failedCount || 0) + failedDelta),
+        skippedCount: Math.max(0, (job.skippedCount || 0) + skippedDelta),
+        resultCountVersion: RESULT_COUNT_VERSION
       };
       await requestResult(jobs.put(updated));
       return updated;
@@ -414,8 +434,37 @@ export function createDedupRepository(db) {
     });
   }
 
-  function getJob(jobId) {
-    return readRequest(db, 'jobs', store => store.get(jobId));
+  async function getJob(jobId) {
+    const job = await readRequest(db, 'jobs', store => store.get(jobId));
+    if (!job || job.resultCountVersion === RESULT_COUNT_VERSION) return job;
+    return repairTrashResultCounts(jobId);
+  }
+
+  async function repairTrashResultCounts(jobId) {
+    return runTransaction(db, ['jobs', 'trashResults'], 'readwrite', async transaction => {
+      const jobs = transaction.objectStore('jobs');
+      const job = await requestResult(jobs.get(jobId));
+      if (!job || job.resultCountVersion === RESULT_COUNT_VERSION) return job;
+
+      const resultIndex = transaction.objectStore('trashResults').index('byJobStatus');
+      const countedStatuses = ['trashed', 'failed', ...SKIPPED_TRASH_STATUSES];
+      const counts = await Promise.all(countedStatuses.map(status => requestResult(
+        resultIndex.count(IDBKeyRange.only([jobId, status]))
+      )));
+      const [trashedCount, failedCount, ...skippedCounts] = counts;
+      const skippedCount = skippedCounts.reduce((sum, count) => sum + count, 0);
+      const processedCount = trashedCount + failedCount + skippedCount;
+
+      const updated = {
+        ...job,
+        processedCount,
+        failedCount,
+        skippedCount,
+        resultCountVersion: RESULT_COUNT_VERSION
+      };
+      await requestResult(jobs.put(updated));
+      return updated;
+    });
   }
 
   async function listResumableJobs() {
@@ -757,5 +806,9 @@ function toTrashTarget(file) {
 }
 
 function isFailedResult(status) {
-  return isProcessedResult(status) && status !== 'trashed';
+  return isProcessedResult(status) && status !== 'trashed' && !isSkippedResult(status);
+}
+
+function isSkippedResult(status) {
+  return SKIPPED_TRASH_STATUSES.has(status);
 }

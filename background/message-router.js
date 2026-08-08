@@ -43,6 +43,7 @@ const PUBLIC_JOB_FIELDS = [
   'completedAt',
   'processedCount',
   'failedCount',
+  'skippedCount',
   'candidateCount',
   'attempt',
   'nextRetryAt',

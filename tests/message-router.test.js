@@ -289,6 +289,7 @@ test('GET_STATE 只返回公开字段，不透传仓储中的未知凭证字段'
           scanId: 'scan-current',
           type: 'scan',
           status: 'retry-wait',
+          skippedCount: 7,
           nextRetryAt: 1_700_000_005_000,
           opaqueAuth: opaqueSecret,
           requestContext: { harmlessName: opaqueSecret },
@@ -304,6 +305,7 @@ test('GET_STATE 只返回公开字段，不透传仓储中的未知凭证字段'
     scanId: 'scan-current',
     type: 'scan',
     status: 'retry-wait',
+    skippedCount: 7,
     nextRetryAt: 1_700_000_005_000,
   });
   assert.doesNotMatch(JSON.stringify(state), new RegExp(opaqueSecret));

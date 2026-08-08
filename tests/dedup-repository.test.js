@@ -793,6 +793,84 @@ test('删除结果按状态差量计数且重复提交和失败重试幂等', as
   });
 });
 
+test('安全跳过与真实失败分别计数且状态变化保持差量幂等', async () => {
+  await useRepository(async ({ repository }) => {
+    await repository.resetForNewScan(makeScan());
+    await repository.commitScanPage({
+      scanId: 'scan-1', folderId: 'root', nextPageToken: null,
+      entries: [
+        makeFile('trashed-file'),
+        makeFile('missing-file'),
+        makeFile('changed-file'),
+        makeFile('failed-file')
+      ]
+    });
+    for (const fileId of ['trashed-file', 'missing-file', 'changed-file', 'failed-file']) {
+      await repository.setManualSelection('scan-1', fileId, true);
+    }
+    await repository.createTrashJob({ id: 'classified-job', scanId: 'scan-1' });
+
+    await repository.recordTrashResults('classified-job', [
+      { fileId: 'trashed-file', status: 'trashed' },
+      { fileId: 'missing-file', status: 'missing' },
+      { fileId: 'changed-file', status: 'checksum-changed' },
+      { fileId: 'failed-file', status: 'failed', reason: 'permission-denied' }
+    ]);
+
+    let job = await repository.getJob('classified-job');
+    assert.equal(job.processedCount, 4);
+    assert.equal(job.skippedCount, 2);
+    assert.equal(job.failedCount, 1);
+
+    await repository.recordTrashResults('classified-job', [
+      { fileId: 'missing-file', status: 'trashed' },
+      { fileId: 'failed-file', status: 'failed', reason: 'permission-denied' }
+    ]);
+
+    job = await repository.getJob('classified-job');
+    assert.equal(job.processedCount, 4);
+    assert.equal(job.skippedCount, 1);
+    assert.equal(job.failedCount, 1);
+  });
+});
+
+test('首次读取旧删除任务会按持久化结果修正历史错误计数', async () => {
+  await useRepository(async ({ db, repository }) => {
+    const transaction = db.transaction(['jobs', 'trashResults'], 'readwrite');
+    transaction.objectStore('jobs').put({
+      id: 'legacy-count-job',
+      scanId: 'legacy-scan',
+      type: 'trash',
+      status: 'running',
+      candidateCount: 4,
+      processedCount: 3,
+      failedCount: 3
+    });
+    for (const result of [
+      { fileId: 'already', status: 'already-trashed' },
+      { fileId: 'missing', status: 'missing' },
+      { fileId: 'failed', status: 'failed', reason: 'permission-denied' },
+      { fileId: 'pending', status: 'pending' }
+    ]) {
+      transaction.objectStore('trashResults').put({
+        jobId: 'legacy-count-job',
+        ...result
+      });
+    }
+    await transactionDone(transaction);
+
+    const repaired = await repository.getJob('legacy-count-job');
+    assert.equal(repaired.processedCount, 3);
+    assert.equal(repaired.skippedCount, 2);
+    assert.equal(repaired.failedCount, 1);
+
+    const reopened = await repository.getJob('legacy-count-job');
+    assert.equal(reopened.processedCount, 3);
+    assert.equal(reopened.skippedCount, 2);
+    assert.equal(reopened.failedCount, 1);
+  });
+});
+
 test('retry-wait 只作为任务状态且单项候选保持 pending 可再次领取', async () => {
   await useRepository(async ({ repository }) => {
     await repository.resetForNewScan(makeScan());
