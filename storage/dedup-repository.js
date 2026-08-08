@@ -304,7 +304,7 @@ export function createDedupRepository(db) {
     const page = await readGroups(query.scanId, query.afterDuplicateKey, limit);
     const groups = [];
     for (const group of page.groups) {
-      groups.push({ ...group, members: await readMembers(query.scanId, group.duplicateKey) });
+      groups.push({ ...group, members: await readMembersWithSelection(query.scanId, group.duplicateKey) });
     }
     return { groups, nextCursor: page.nextCursor };
   }
@@ -478,6 +478,32 @@ export function createDedupRepository(db) {
       ),
       cursor => cursor.value
     ));
+  }
+
+  function readMembersWithSelection(scanId, duplicateKey) {
+    return runTransaction(db, ['files', 'selection'], 'readonly', transaction => new Promise((resolve, reject) => {
+      const files = transaction.objectStore('files');
+      const selections = transaction.objectStore('selection');
+      const request = files.index('byScanDuplicate').openCursor(IDBKeyRange.only([scanId, duplicateKey]));
+      const members = [];
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) {
+          resolve(members);
+          return;
+        }
+        const selectionRequest = selections.get([scanId, cursor.value.id]);
+        selectionRequest.onerror = () => reject(selectionRequest.error);
+        selectionRequest.onsuccess = () => {
+          members.push({
+            ...cursor.value,
+            selected: Boolean(selectionRequest.result?.selected)
+          });
+          cursor.continue();
+        };
+      };
+    }));
   }
 
   function clearSelectionForGeneration(scanId, generation) {

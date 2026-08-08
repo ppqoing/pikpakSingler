@@ -70,6 +70,27 @@ test('取消全选请求失败时保留本地选择', async () => {
   assert.deepEqual(model.getState().selection, { selectedCount: 1, selectedBytes: 10 });
 });
 
+test('新打开结果页使用仓储返回的选择状态而不猜测默认策略', async () => {
+  const model = createDashboardModel(async message => {
+    assert.equal(message.type, 'LIST_GROUPS');
+    return {
+      ok: true,
+      groups: [{
+        duplicateKey: 'g-cleared',
+        members: [
+          { id: 'f1', fullPath: '/p/1', sizeBytes: 10, selected: false },
+          { id: 'f2', fullPath: '/p/2', sizeBytes: 20, selected: false }
+        ]
+      }],
+      nextCursor: null
+    };
+  });
+
+  await model.loadFirstGroupsPage();
+
+  assert.ok(model.getState().groups[0].members.every(member => !member.selected));
+});
+
 test('结果页固定每次最多请求 100 组并沿用游标', async () => {
   const sent = [];
   const responses = [

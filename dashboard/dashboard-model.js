@@ -231,7 +231,6 @@ export function createDashboardModel(sendMessage) {
       : [];
     state.groups = normalized;
     sortCurrentGroups();
-    applySelectionToGroups();
     return state.groups;
   }
 

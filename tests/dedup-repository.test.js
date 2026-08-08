@@ -442,6 +442,11 @@ test('取消全部选择原子清空汇总并保持 ready', async () => {
     await repository.finalizeScan('scan-1');
     await repository.replaceSelection('scan-1', 'non-first', 'asc');
     const before = await repository.getScan('scan-1');
+    const selectedPage = await repository.listGroupsPage({ scanId: 'scan-1', limit: 100 });
+    assert.deepEqual(
+      selectedPage.groups.flatMap(group => group.members.map(member => [member.id, member.selected])),
+      [['a1', false], ['a2', true], ['b1', false], ['b2', true]]
+    );
 
     assert.deepEqual(await repository.clearSelection('scan-1'), {
       selectedCount: 0,
@@ -454,6 +459,8 @@ test('取消全部选择原子清空汇总并保持 ready', async () => {
     const after = await repository.getScan('scan-1');
     assert.equal(after.selectionState, 'ready');
     assert.equal(after.selectionGeneration, before.selectionGeneration + 1);
+    const clearedPage = await repository.listGroupsPage({ scanId: 'scan-1', limit: 100 });
+    assert.ok(clearedPage.groups.every(group => group.members.every(member => !member.selected)));
   });
 });
 
