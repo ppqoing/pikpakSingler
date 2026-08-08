@@ -871,6 +871,30 @@ test('首次读取旧删除任务会按持久化结果修正历史错误计数',
   });
 });
 
+test('删除计数兼容读取绝不改写扫描协调任务', async () => {
+  await useRepository(async ({ db, repository }) => {
+    const scanJob = {
+      id: 'legacy-scan-job',
+      scanId: 'legacy-scan-job',
+      type: 'scan',
+      status: 'failed',
+      processedCount: 17,
+      failedCount: 3,
+      lastError: 'permission_denied'
+    };
+    const transaction = db.transaction('jobs', 'readwrite');
+    transaction.objectStore('jobs').put(scanJob);
+    await transactionDone(transaction);
+
+    assert.deepEqual(await repository.getJob('legacy-scan-job'), scanJob);
+
+    const stored = await requestResult(
+      db.transaction('jobs', 'readonly').objectStore('jobs').get('legacy-scan-job')
+    );
+    assert.deepEqual(stored, scanJob);
+  });
+});
+
 test('retry-wait 只作为任务状态且单项候选保持 pending 可再次领取', async () => {
   await useRepository(async ({ repository }) => {
     await repository.resetForNewScan(makeScan());

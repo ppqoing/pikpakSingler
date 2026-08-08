@@ -436,7 +436,7 @@ export function createDedupRepository(db) {
 
   async function getJob(jobId) {
     const job = await readRequest(db, 'jobs', store => store.get(jobId));
-    if (!job || job.resultCountVersion === RESULT_COUNT_VERSION) return job;
+    if (!job || job.type === 'scan' || job.resultCountVersion === RESULT_COUNT_VERSION) return job;
     return repairTrashResultCounts(jobId);
   }
 
