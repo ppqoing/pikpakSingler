@@ -290,7 +290,7 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
       });
     }
 
-    const timestamp = currentTime(now);
+    const timestamp = String(currentTime(now));
     const url = new URL('/v1/shield/captcha/init', USER_BASE);
     url.searchParams.set('client_id', clientId);
     const payload = await requestJson(url, {
@@ -385,7 +385,7 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
         throw new TypeError('fileIds must be a non-empty string array');
       }
       return driveRequest('/drive/v1/files:batchTrash', {
-        method: 'PATCH',
+        method: 'POST',
         body: { ids: fileIds },
         allowEmpty: true
       });

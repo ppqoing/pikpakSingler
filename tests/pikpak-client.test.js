@@ -149,12 +149,12 @@ test('单文件复核只返回删除决策所需元数据', async () => {
   assert.equal(requests[0].url, 'https://api-drive.mypikpak.com/drive/v1/files/f%2F1');
 });
 
-test('移入回收站只调用 batchTrash', async () => {
+test('批量移入回收站使用 POST 调用 batchTrash', async () => {
   const { client, requests } = makeClient([jsonResponse({})]);
 
   await client.trashFiles(['f1', 'f2']);
 
-  assert.equal(requests[0].method, 'PATCH');
+  assert.equal(requests[0].method, 'POST');
   assert.match(requests[0].url, /\/drive\/v1\/files:batchTrash$/);
   assert.deepEqual(JSON.parse(requests[0].body), { ids: ['f1', 'f2'] });
   assert.doesNotMatch(requests[0].url, /batchDelete|empty|purge/i);
@@ -278,7 +278,7 @@ test('error_code 9 初始化 captcha 一次后重试原请求', async () => {
   const init = requests.find(({ url }) => url.includes('/v1/shield/captcha/init'));
   const captchaBody = JSON.parse(init.body);
   assert.equal(captchaBody.captcha_token, '');
-  assert.equal(captchaBody.meta.timestamp, FIXED_NOW);
+  assert.equal(captchaBody.meta.timestamp, String(FIXED_NOW));
   assert.equal(authStore.snapshot.captchaToken, 'ck0.new');
   assert.equal(requests.filter(({ url }) => url.endsWith('/drive/v1/about')).length, 2);
 });
