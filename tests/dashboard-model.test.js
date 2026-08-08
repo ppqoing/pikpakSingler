@@ -19,6 +19,57 @@ test('两种批量动作发送重置式策略，手动动作只更新一项', as
   ]);
 });
 
+test('取消全部选择清空当前页且后续加载仍保持未选', async () => {
+  const sent = [];
+  let page = 0;
+  const model = createDashboardModel(async message => {
+    sent.push(message);
+    if (message.type === 'LIST_GROUPS') {
+      page += 1;
+      return {
+        ok: true,
+        groups: [{
+          duplicateKey: `g-${page}`,
+          members: [
+            { id: `f-${page}-1`, fullPath: `/p/${page}/1`, sizeBytes: 10 },
+            { id: `f-${page}-2`, fullPath: `/p/${page}/2`, sizeBytes: 20 }
+          ]
+        }],
+        nextCursor: null
+      };
+    }
+    if (message.type === 'GET_DELETE_PREVIEW') {
+      return { ok: true, selectedCount: 1, selectedBytes: 20 };
+    }
+    if (message.type === 'CLEAR_SELECTION') {
+      return { ok: true, selection: { selectedCount: 0, selectedBytes: 0 } };
+    }
+    throw new Error(`unexpected ${message.type}`);
+  });
+
+  await model.loadFirstGroupsPage();
+  await model.getDeletePreview();
+  await model.clearSelection();
+  assert.deepEqual(model.getState().selection, { selectedCount: 0, selectedBytes: 0 });
+  assert.ok(model.getState().groups.every(group => group.members.every(member => !member.selected)));
+  await model.loadFirstGroupsPage();
+  assert.ok(model.getState().groups.every(group => group.members.every(member => !member.selected)));
+  assert.ok(sent.some(message => message.type === 'CLEAR_SELECTION'));
+});
+
+test('取消全选请求失败时保留本地选择', async () => {
+  const model = createDashboardModel(async message => {
+    if (message.type === 'CLEAR_SELECTION') return { ok: false, message: '存储失败' };
+    throw new Error(`unexpected ${message.type}`);
+  });
+  model.getState().groups = [{ members: [{ id: 'f1', selected: true, sizeBytes: 10 }] }];
+  model.getState().selection = { selectedCount: 1, selectedBytes: 10 };
+
+  await assert.rejects(model.clearSelection(), /存储失败/);
+  assert.equal(model.getState().groups[0].members[0].selected, true);
+  assert.deepEqual(model.getState().selection, { selectedCount: 1, selectedBytes: 10 });
+});
+
 test('结果页固定每次最多请求 100 组并沿用游标', async () => {
   const sent = [];
   const responses = [

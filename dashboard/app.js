@@ -25,7 +25,7 @@ const elements = Object.fromEntries([
   'start-scan', 'cancel-job', 'scan-status', 'scan-phase', 'scan-path',
   'scan-file-count', 'scan-folder-count', 'retry-countdown', 'metric-files',
   'metric-missing', 'metric-groups', 'metric-duplicates', 'metric-reclaimable',
-  'sort-asc', 'sort-desc', 'select-first', 'select-non-first', 'selected-only',
+  'sort-asc', 'sort-desc', 'select-first', 'select-non-first', 'clear-selection', 'selected-only',
   'results-empty', 'virtual-viewport', 'virtual-content', 'previous-page',
   'next-page', 'page-number', 'selected-count', 'selected-bytes',
   'open-trash-confirm', 'retry-failed', 'trash-status', 'trash-progress',
@@ -91,6 +91,10 @@ function bindEvents() {
   elements['sort-desc'].addEventListener('click', () => changeSortDirection('desc'));
   elements['select-first'].addEventListener('click', () => applyStrategy('first'));
   elements['select-non-first'].addEventListener('click', () => applyStrategy('non-first'));
+  elements['clear-selection'].addEventListener('click', () => runAction(async () => {
+    await model.clearSelection();
+    rebuildRows();
+  }, '已取消全部选择'));
   elements['selected-only'].addEventListener('change', event => {
     onlySelected = event.currentTarget.checked;
     elements['virtual-viewport'].scrollTop = 0;
@@ -369,6 +373,7 @@ function renderState() {
   elements['cancel-job'].disabled = operationBusy || !active || !state.activeJobId;
   elements['select-first'].disabled = operationBusy || active || state.groups.length === 0;
   elements['select-non-first'].disabled = operationBusy || active || state.groups.length === 0;
+  elements['clear-selection'].disabled = operationBusy || active || state.selection.selectedCount === 0;
   elements['open-trash-confirm'].disabled = operationBusy || active || state.selection.selectedCount === 0;
   elements['retry-failed'].disabled = operationBusy || active || !trashJob || Number(trashJob.failedCount) === 0;
 

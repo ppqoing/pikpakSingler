@@ -36,6 +36,7 @@ export function createDashboardModel(sendMessage) {
     cancelJob,
     setSortDirection,
     applyStrategy,
+    clearSelection,
     setFileSelection,
     loadFirstGroupsPage,
     loadNextGroupsPage,
@@ -127,6 +128,18 @@ export function createDashboardModel(sendMessage) {
     manualSelection.clear();
     applySelectionToGroups();
     if (response.selection) state.selection = normalizeSelection(response.selection);
+    notify();
+    return response;
+  }
+
+  async function clearSelection() {
+    const response = await request({ type: 'CLEAR_SELECTION' });
+    strategyMode = null;
+    manualSelection.clear();
+    for (const group of state.groups) {
+      for (const member of group.members) member.selected = false;
+    }
+    state.selection = normalizeSelection(response.selection);
     notify();
     return response;
   }
@@ -231,7 +244,9 @@ export function createDashboardModel(sendMessage) {
   function applySelectionToGroups() {
     for (const group of state.groups) {
       group.members.forEach((member, index) => {
-        const automatic = strategyMode === 'first' ? index === 0 : index > 0;
+        const automatic = strategyMode === 'first'
+          ? index === 0
+          : strategyMode === 'non-first' && index > 0;
         member.selected = manualSelection.has(member.id)
           ? manualSelection.get(member.id)
           : automatic;
