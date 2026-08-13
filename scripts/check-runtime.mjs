@@ -82,7 +82,7 @@ function checkJavaScript(file) {
 async function main() {
   const manifest = JSON.parse(await readFile(resolve(projectRoot, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3, 'manifest_version 必须为 3');
-  assert.equal(manifest.version, '0.1.0', 'manifest 版本必须为 0.1.0');
+  assert.equal(manifest.version, '1.0.0', 'manifest 版本必须为 1.0.0');
   assert.deepEqual([...manifest.permissions].sort(), expectedPermissions, 'manifest permissions 不精确');
   assert.deepEqual([...manifest.host_permissions].sort(), expectedHostPermissions, 'manifest host_permissions 不精确');
 

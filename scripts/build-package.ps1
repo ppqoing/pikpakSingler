@@ -7,7 +7,7 @@ Set-StrictMode -Version Latest
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $distDirectory = [IO.Path]::GetFullPath((Join-Path $projectRoot 'dist'))
 $stageDirectory = [IO.Path]::GetFullPath((Join-Path $distDirectory 'stage'))
-$zipPath = [IO.Path]::GetFullPath((Join-Path $distDirectory 'pikpak-deduplicator-0.1.0.zip'))
+$zipPath = [IO.Path]::GetFullPath((Join-Path $distDirectory 'pikpak-deduplicator-1.0.0.zip'))
 
 function Assert-PathInsideProject {
   param(

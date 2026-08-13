@@ -44,7 +44,7 @@ function commandFailure(result) {
 test('manifest 只声明 PikPak 去重所需权限', async () => {
   const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '0.1.0');
+  assert.equal(manifest.version, '1.0.0');
   assert.deepEqual(manifest.permissions.sort(), ['alarms', 'downloads', 'storage', 'unlimitedStorage']);
   assert.deepEqual(manifest.host_permissions.sort(), [
     'https://api-drive.mypikpak.com/*',
@@ -134,7 +134,7 @@ test('打包脚本从任意工作目录构建仅含运行时文件的 ZIP', asyn
   });
   assert.equal(build.status, 0, commandFailure(build));
 
-  const zipPath = resolve(projectRoot, 'dist/pikpak-deduplicator-0.1.0.zip');
+  const zipPath = resolve(projectRoot, 'dist/pikpak-deduplicator-1.0.0.zip');
   const escapedZipPath = zipPath.replaceAll("'", "''");
   const listArchive = spawnSync('powershell', [
     '-NoProfile',

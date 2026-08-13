@@ -55,7 +55,7 @@ npm run check
 npm run package
 ```
 
-`npm run check` 会检查 Manifest 版本和最小权限、全部运行时 JavaScript 语法、危险删除/下载/遥测/外域字符串，并运行 Node 测试。`npm run package` 会精确重建 `dist/stage` 并生成 `dist/pikpak-deduplicator-0.1.0.zip`。ZIP 根目录直接包含 `manifest.json`，不包含测试、文档、构建脚本、`node_modules` 或外层项目目录。
+`npm run check` 会检查 Manifest 版本和最小权限、全部运行时 JavaScript 语法、危险删除/下载/遥测/外域字符串，并运行 Node 测试。`npm run package` 会精确重建 `dist/stage` 并生成 `dist/pikpak-deduplicator-1.0.0.zip`。ZIP 根目录直接包含 `manifest.json`，不包含测试、文档、构建脚本、`node_modules` 或外层项目目录。
 
 ## 真实 Edge/PikPak 验收状态
 

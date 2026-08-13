@@ -435,7 +435,7 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
       onStartup: makeEvent(),
       onInstalled: makeEvent(),
       getURL: path => `chrome-extension://id/${path}`,
-      getManifest: () => ({ version: '0.1.0' }),
+      getManifest: () => ({ version: '1.0.0' }),
     },
     alarms: {
       onAlarm: makeEvent(),

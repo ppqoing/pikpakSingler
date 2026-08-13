@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PikPak 云端去重",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "仅使用 PikPak 服务端校验值扫描重复文件，并按路径选择后移入回收站。",
   "permissions": ["storage", "unlimitedStorage", "alarms", "downloads"],
   "host_permissions": [
