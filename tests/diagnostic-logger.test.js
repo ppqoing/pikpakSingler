@@ -186,3 +186,48 @@ test('所有字符串白名单字段屏蔽敏感键值和任意 Authorization �
     assert.match(text, /\[redacted\]/);
   });
 });
+
+test('空白分隔的敏感标签遮蔽后续值且普通 operation 路径保持可诊断', async () => {
+  await useDiagnosticRepository(async repository => {
+    const downloads = {
+      calls: [],
+      async download(options) {
+        this.calls.push(options);
+        return 20;
+      }
+    };
+    const logger = createDiagnosticLogger({
+      repository,
+      downloads,
+      getVersion: () => '1.2.3',
+      now: () => Date.parse('2026-08-13T04:00:00.000Z')
+    });
+
+    const stored = await logger.record({
+      jobId: 'job-whitespace',
+      operation: 'GET /drive/v1/request/headers/response/body?cursor=query-secret',
+      event: 'Authorization Basic basic-secret',
+      level: 'Cookie cookie-secret',
+      taskType: 'access token token-secret',
+      stage: 'refresh token refresh-secret',
+      status: 'captcha token captcha-secret',
+      kind: 'password password-secret',
+      reason: 'device signature signature-secret',
+      folderId: 'request headers headers-secret',
+      folderPath: 'response body body-secret'
+    });
+    await logger.exportLogs({ jobId: 'job-whitespace', taskType: 'scan' });
+    const persistedText = JSON.stringify(stored);
+    const exportedText = decodeURIComponent(downloads.calls[0].url.split(',')[1]);
+    const secrets = /basic-secret|cookie-secret|token-secret|refresh-secret|captcha-secret|password-secret|signature-secret|headers-secret|body-secret|query-secret/i;
+
+    assert.equal(stored.operation, 'GET /drive/v1/request/headers/response/body');
+    assert.doesNotMatch(persistedText, secrets);
+    assert.doesNotMatch(exportedText, secrets);
+    assert.match(persistedText, /Authorization \[redacted\]/);
+    assert.match(persistedText, /Cookie \[redacted\]/);
+    assert.match(persistedText, /access token \[redacted\]/);
+    assert.match(persistedText, /response body \[redacted\]/);
+    assert.match(exportedText, /GET \/drive\/v1\/request\/headers\/response\/body/);
+  });
+});

@@ -13,7 +13,7 @@ const STRING_FIELDS = new Set([
 const NUMBER_FIELDS = new Set([
   'apiCode', 'fileCount', 'folderCount', 'attempt', 'nextRetryAt'
 ]);
-const SENSITIVE_ASSIGNMENT = /(["']?\b(?:authorization|cookie|password|passphrase|request[\s_-]?headers?|response[\s_-]?body|device[\s_-]?signature|(?:access|refresh|captcha)[\s_-]?token)\b["']?\s*[:=]\s*).*/gi;
+const SENSITIVE_ASSIGNMENT = /(["']?\b(?:authorization|cookie|password|passphrase|request[\s_-]?headers?|response[\s_-]?body|device[\s_-]?signature|(?:access|refresh|captcha)[\s_-]?token)\b["']?(?:\s*[:=]\s*|\s+)).*/gi;
 
 export function createDiagnosticLogger({
   repository,
