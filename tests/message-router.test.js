@@ -65,6 +65,17 @@ function createHarness(overrides = {}) {
     async get() { return { ...this.value }; },
     async set(patch) { Object.assign(this.value, patch); calls.push(['settings', patch]); return { ...this.value }; },
   };
+  const diagnostics = {
+    async exportLogs(input) {
+      calls.push(['export-logs', input]);
+      return {
+        downloadId: 7,
+        filename: 'PikPak-Deduplicator/logs/test.ndjson',
+        count: 3,
+      };
+    },
+    ...overrides.diagnostics,
+  };
   const router = createMessageRouter({
     repo,
     runner,
@@ -79,10 +90,28 @@ function createHarness(overrides = {}) {
       type: 'trash',
       status: 'pending',
     }),
+    diagnostics,
     openLogin: async () => { calls.push(['open-login']); },
   });
   return { router, repo, runner, authStore, settings, jobs, calls };
 }
+
+test('EXPORT_DIAGNOSTIC_LOGS 只导出当前任务日志', async () => {
+  const { router, calls } = createHarness();
+
+  const result = await router.route({ type: 'EXPORT_DIAGNOSTIC_LOGS' });
+
+  assert.deepEqual(result, {
+    ok: true,
+    downloadId: 7,
+    filename: 'PikPak-Deduplicator/logs/test.ndjson',
+    count: 3,
+  });
+  assert.deepEqual(calls.at(-1), [
+    'export-logs',
+    { jobId: 'scan-current', taskType: 'scan', automatic: false },
+  ]);
+});
 
 test('固定白名单拒绝未知消息且 token 消息只接受 mypikpak.com 来源', async () => {
   const { router, calls } = createHarness();
@@ -399,12 +428,14 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
     };
   };
   const stored = {};
+  const downloads = [];
   const chromeApi = {
     runtime: {
       onMessage: makeEvent(),
       onStartup: makeEvent(),
       onInstalled: makeEvent(),
       getURL: path => `chrome-extension://id/${path}`,
+      getManifest: () => ({ version: '0.1.0' }),
     },
     alarms: {
       onAlarm: makeEvent(),
@@ -413,6 +444,12 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
     },
     action: { onClicked: makeEvent() },
     tabs: { async create() {} },
+    downloads: {
+      async download(options) {
+        downloads.push(options);
+        return downloads.length;
+      },
+    },
     storage: {
       local: {
         async get(key) { return { [key]: stored[key] }; },
@@ -424,25 +461,35 @@ test('service worker 默认 loader 真实装配 auth、仓储、runner 和 route
 
   try {
     installServiceWorker(chromeApi);
-    const response = await new Promise(resolve => {
+    const send = (message, sender = {}) => new Promise(resolve => {
       const keepChannel = chromeApi.runtime.onMessage.listeners[0](
-        {
-          type: 'TOKEN_SYNC',
-          snapshot: {
-            ...COMPLETE_AUTH,
-            sessionId: 'pikpak:user:client:device:credentials',
-            sourceKey: 'credentials',
-          },
-        },
-        { url: 'https://mypikpak.com/drive' },
+        message,
+        sender,
         resolve,
       );
       assert.equal(keepChannel, true);
     });
+    const response = await send({
+      type: 'TOKEN_SYNC',
+      snapshot: {
+        ...COMPLETE_AUTH,
+        sessionId: 'pikpak:user:client:device:credentials',
+        sourceKey: 'credentials',
+      },
+    }, { url: 'https://mypikpak.com/drive' });
 
     assert.deepEqual(response, { ok: true });
     assert.equal(stored.pikpakAuth.deviceId, 'device');
     assert.equal(stored.pikpakAuth.sessionId, 'pikpak:user:client:device:credentials');
+
+    const started = await send({ type: 'START_SCAN' });
+    assert.equal(started.ok, true);
+    assert.deepEqual(await send({ type: 'CANCEL_JOB', jobId: started.jobId }), { ok: true });
+    const exported = await send({ type: 'EXPORT_DIAGNOSTIC_LOGS' });
+    assert.equal(exported.ok, true);
+    assert.equal(exported.count, 1);
+    assert.equal(downloads.length, 1);
+    assert.match(downloads[0].filename, /^PikPak-Deduplicator\/logs\/pikpak-scan-/);
   } finally {
     globalThis.indexedDB = previousIndexedDB;
     globalThis.IDBKeyRange = previousKeyRange;

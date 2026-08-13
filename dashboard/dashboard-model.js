@@ -44,6 +44,7 @@ export function createDashboardModel(sendMessage) {
     getDeletePreview,
     startTrash,
     retryFailedTrash,
+    exportDiagnosticLogs,
   };
 
   function subscribe(listener) {
@@ -218,6 +219,12 @@ export function createDashboardModel(sendMessage) {
     state.activeJobId = response.jobId;
     notify();
     return response;
+  }
+
+  async function exportDiagnosticLogs(jobId = state.activeJobId) {
+    const message = { type: 'EXPORT_DIAGNOSTIC_LOGS' };
+    if (jobId) message.jobId = jobId;
+    return request(message);
   }
 
   function normalizeGroups(groups) {

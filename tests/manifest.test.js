@@ -16,12 +16,16 @@ const runtimeDirectories = [
   'tasks',
   'background',
   'dashboard',
+  'diagnostics',
 ];
 const md5DocumentationUrls = new Set([
   'https://github.com/blueimp/JavaScript-MD5',
   'https://blueimp.net',
   'https://opensource.org/licenses/MIT',
   'http://pajhome.org.uk/crypt/md5',
+]);
+const nonNetworkParserUrls = new Map([
+  ['diagnostics/diagnostic-logger.js', new Set(['https://diagnostic.invalid'])],
 ]);
 
 async function collectFiles(directory) {
@@ -41,7 +45,7 @@ test('manifest 只声明 PikPak 去重所需权限', async () => {
   const manifest = JSON.parse(await readFile(new URL('../manifest.json', import.meta.url), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.version, '0.1.0');
-  assert.deepEqual(manifest.permissions.sort(), ['alarms', 'storage', 'unlimitedStorage']);
+  assert.deepEqual(manifest.permissions.sort(), ['alarms', 'downloads', 'storage', 'unlimitedStorage']);
   assert.deepEqual(manifest.host_permissions.sort(), [
     'https://api-drive.mypikpak.com/*',
     'https://mypikpak.com/*',
@@ -74,9 +78,10 @@ test('manifest 和管理页引用的运行时文件全部存在', async () => {
   const dashboardHtml = await readFile(resolve(projectRoot, 'dashboard/index.html'), 'utf8');
   assert.match(dashboardHtml, /<link\b[^>]*href=["']styles\.css["']/i);
   assert.match(dashboardHtml, /<script\b[^>]*type=["']module["'][^>]*src=["']app\.js["']/i);
+  assert.match(dashboardHtml, /<button\b[^>]*id=["']export-logs["'][^>]*>\s*导出诊断日志\s*<\/button>/i);
 });
 
-test('运行时不包含永久删除、下载、遥测或 PikPak 以外的网络目标', async () => {
+test('运行时不包含永久删除、PikPak 云端文件下载、遥测或 PikPak 以外的网络目标', async () => {
   const files = (await Promise.all(runtimeDirectories.map(collectFiles))).flat();
   const forbidden = [
     ['永久删除路由 batchDelete', /batchDelete/i],
@@ -97,6 +102,7 @@ test('运行时不包含永久删除、下载、遥测或 PikPak 以外的网络
 
     for (const match of source.matchAll(/https?:\/\/[^\s"'`<>)]+/gi)) {
       if (file === 'lib/md5.js' && md5DocumentationUrls.has(match[0])) continue;
+      if (nonNetworkParserUrls.get(file)?.has(match[0])) continue;
       const hostname = new URL(match[0]).hostname.toLowerCase();
       assert.ok(
         hostname === 'mypikpak.com' || hostname.endsWith('.mypikpak.com'),

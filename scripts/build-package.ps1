@@ -60,6 +60,7 @@ $runtimeItems = @(
   'tasks',
   'background',
   'dashboard'
+  'diagnostics'
 )
 
 foreach ($relativePath in $runtimeItems) {

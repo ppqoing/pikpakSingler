@@ -15,8 +15,9 @@ const runtimeDirectories = [
   'tasks',
   'background',
   'dashboard',
+  'diagnostics',
 ];
-const expectedPermissions = ['alarms', 'storage', 'unlimitedStorage'];
+const expectedPermissions = ['alarms', 'downloads', 'storage', 'unlimitedStorage'];
 const expectedHostPermissions = [
   'https://api-drive.mypikpak.com/*',
   'https://mypikpak.com/*',
@@ -37,6 +38,9 @@ const md5DocumentationUrls = new Set([
   'https://opensource.org/licenses/MIT',
   'http://pajhome.org.uk/crypt/md5',
 ]);
+const nonNetworkParserUrls = new Map([
+  ['diagnostics/diagnostic-logger.js', new Set(['https://diagnostic.invalid'])],
+]);
 
 async function collectFiles(directory) {
   const absoluteDirectory = resolve(projectRoot, directory);
@@ -50,9 +54,11 @@ async function collectFiles(directory) {
 }
 
 function assertAllowedUrls(source, file) {
+  const relativeFile = relative(projectRoot, file).replaceAll('\\', '/');
   for (const match of source.matchAll(/https?:\/\/[^\s"'`<>)]+/gi)) {
-    if (relative(projectRoot, file).replaceAll('\\', '/') === 'lib/md5.js'
+    if (relativeFile === 'lib/md5.js'
       && md5DocumentationUrls.has(match[0])) continue;
+    if (nonNetworkParserUrls.get(relativeFile)?.has(match[0])) continue;
     const hostname = new URL(match[0]).hostname.toLowerCase();
     assert.ok(
       hostname === 'mypikpak.com' || hostname.endsWith('.mypikpak.com'),
@@ -116,7 +122,7 @@ async function main() {
     }
   }
 
-  console.log(`运行时检查通过：${javascriptCount} 个 JavaScript 文件语法正确，未发现危险路由、下载、遥测或外域。`);
+  console.log(`运行时检查通过：${javascriptCount} 个 JavaScript 文件语法正确，未发现危险路由、PikPak 云端文件下载、遥测或外域。`);
 }
 
 main().catch((error) => {

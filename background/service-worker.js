@@ -1,8 +1,10 @@
 import { createPikPakClient } from '../api/pikpak-client.js';
 import { createAuthStore } from '../auth/auth-store.js';
 import { classifyRetry } from '../core/retry-policy.js';
+import { createDiagnosticLogger } from '../diagnostics/diagnostic-logger.js';
 import { openDedupDatabase } from '../storage/db.js';
 import { createDedupRepository } from '../storage/dedup-repository.js';
+import { createDiagnosticLogRepository } from '../storage/diagnostic-log-repository.js';
 import { startNewScan, processNextScanPage } from '../tasks/scan-task.js';
 import { createTrashJobFromSelection, processNextTrashBatch } from '../tasks/trash-task.js';
 import { createMessageRouter, toPublicError } from './message-router.js';
@@ -53,6 +55,12 @@ function createServiceLoader(chromeApi) {
 async function createServices(chromeApi) {
   const db = await openDedupDatabase();
   const repo = createDedupRepository(db);
+  const diagnosticRepository = createDiagnosticLogRepository(db);
+  const diagnostics = createDiagnosticLogger({
+    repository: diagnosticRepository,
+    downloads: chromeApi.downloads,
+    getVersion: () => chromeApi.runtime.getManifest().version,
+  });
   const authStore = createAuthStore(chromeApi);
   const client = createPikPakClient({ authStore });
   const settings = createSettingsStore(chromeApi);
@@ -63,6 +71,7 @@ async function createServices(chromeApi) {
     processNextScanPage,
     processNextTrashBatch,
     classifyRetry,
+    diagnostics,
   });
   const router = createMessageRouter({
     repo,
@@ -71,10 +80,11 @@ async function createServices(chromeApi) {
     settings,
     startNewScan,
     createTrashJobFromSelection,
+    diagnostics,
     openLogin: () => chromeApi.tabs.create({ url: 'https://mypikpak.com/' }),
     createId: prefix => `${prefix}-${createUuid()}`,
   });
-  return { db, repo, authStore, client, settings, runner, router };
+  return { db, repo, diagnosticRepository, diagnostics, authStore, client, settings, runner, router };
 }
 
 function createSettingsStore(chromeApi) {

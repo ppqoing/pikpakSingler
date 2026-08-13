@@ -1,5 +1,6 @@
 export function createChromeMock(initial = {}) {
   const values = { ...initial };
+  const downloads = [];
   return {
     storage: {
       local: {
@@ -12,6 +13,13 @@ export function createChromeMock(initial = {}) {
         async remove(keys) {
           for (const key of keys) delete values[key];
         },
+      },
+    },
+    downloads: {
+      calls: downloads,
+      async download(options) {
+        downloads.push(options);
+        return downloads.length;
       },
     },
     snapshot() {

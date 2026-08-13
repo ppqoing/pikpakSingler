@@ -22,6 +22,7 @@ const STATUS_LABELS = {
 
 const elements = Object.fromEntries([
   'global-status', 'auth-status', 'open-login', 'refresh-auth', 'clear-auth',
+  'export-logs',
   'start-scan', 'cancel-job', 'scan-status', 'scan-phase', 'scan-path',
   'scan-file-count', 'scan-folder-count', 'retry-countdown', 'metric-files',
   'metric-missing', 'metric-groups', 'metric-duplicates', 'metric-reclaimable',
@@ -74,6 +75,10 @@ function bindEvents() {
   elements['clear-auth'].addEventListener('click', () => runAction(
     () => model.clearAuth(),
     '扩展登录态已清除',
+  ));
+  elements['export-logs'].addEventListener('click', () => runAction(
+    () => model.exportDiagnosticLogs(),
+    '诊断日志已保存到下载目录',
   ));
   elements['start-scan'].addEventListener('click', () => runAction(async () => {
     await model.startScan();

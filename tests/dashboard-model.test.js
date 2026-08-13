@@ -3,6 +3,28 @@ import assert from 'node:assert/strict';
 
 import { createDashboardModel } from '../dashboard/dashboard-model.js';
 
+test('导出诊断日志发送当前任务标识', async () => {
+  const sent = [];
+  const model = createDashboardModel(async message => {
+    sent.push(message);
+    if (message.type === 'GET_STATE') {
+      return { ok: true, activeJobId: 'scan-current' };
+    }
+    return {
+      ok: true,
+      downloadId: 7,
+      filename: 'PikPak-Deduplicator/logs/test.ndjson',
+      count: 3,
+    };
+  });
+
+  await model.refreshState();
+  const result = await model.exportDiagnosticLogs();
+
+  assert.deepEqual(sent.at(-1), { type: 'EXPORT_DIAGNOSTIC_LOGS', jobId: 'scan-current' });
+  assert.equal(result.downloadId, 7);
+});
+
 test('两种批量动作发送重置式策略，手动动作只更新一项', async () => {
   const sent = [];
   const model = createDashboardModel(async message => {

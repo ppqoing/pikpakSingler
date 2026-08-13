@@ -18,6 +18,7 @@ const ALLOWED_MESSAGES = new Set([
   'GET_DELETE_PREVIEW',
   'START_TRASH',
   'RETRY_FAILED_TRASH',
+  'EXPORT_DIAGNOSTIC_LOGS',
 ]);
 const SENSITIVE_KEY = /authorization|cookie|token|secret|device.?id|device.?sign|response|body/i;
 const PUBLIC_SCAN_FIELDS = [
@@ -60,6 +61,7 @@ export function createMessageRouter({
   settings,
   startNewScan,
   createTrashJobFromSelection,
+  diagnostics,
   openLogin,
   now = Date.now,
   createId = prefix => `${prefix}-${globalThis.crypto.randomUUID()}`,
@@ -123,6 +125,8 @@ export function createMessageRouter({
         return startTrash(message);
       case 'RETRY_FAILED_TRASH':
         return retryFailedTrash(message);
+      case 'EXPORT_DIAGNOSTIC_LOGS':
+        return exportDiagnosticLogs(message);
       default:
         return { ok: false, code: 'unknown-message' };
     }
@@ -239,6 +243,15 @@ export function createMessageRouter({
     await repo.requeueFailedTrash(jobId);
     await runner.wake(jobId);
     return { ok: true, jobId };
+  }
+
+  async function exportDiagnosticLogs(message) {
+    const state = await settings.get();
+    const jobId = message.jobId || state.activeJobId || state.activeScanId;
+    const job = jobId ? await repo.getJob(jobId) : null;
+    const taskType = job?.type || (jobId === state.activeScanId ? 'scan' : undefined);
+    const result = await diagnostics.exportLogs({ jobId, taskType, automatic: false });
+    return { ok: true, ...result };
   }
 }
 
