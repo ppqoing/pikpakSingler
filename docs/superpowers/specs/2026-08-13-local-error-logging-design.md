@@ -73,4 +73,3 @@ API 客户端在抛出 `ApiRequestError` 时保留安全的 `operation` 字段�
 - Dashboard 测试：手动导出按钮可用且不会影响现有按钮；
 - 回归测试：运行现有 API、扫描、任务执行器、Dashboard、回收站测试及完整 `npm run check`；
 - Edge 实机：重新加载扩展并触发扫描，若再次失败，导出日志确认 HTTP 状态、API code、接口操作和失败目录。
-
