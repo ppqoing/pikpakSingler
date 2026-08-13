@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { IDBObjectStore } from 'fake-indexeddb';
 
+import { ApiRequestError } from '../api/errors.js';
 import { processNextScanPage, startNewScan } from '../tasks/scan-task.js';
 import {
   makeFile,
@@ -417,4 +418,38 @@ test('claim 按 scanId 隔离，并在开始新扫描或取消时清理', async 
   scans.get('claim-b').cancelRequested = true;
   await processNextScanPage({ repo, client: failingClient, scanId: 'claim-a' });
   await processNextScanPage({ repo, client: failingClient, scanId: 'claim-b' });
+});
+
+test('扫描 API 失败附加当前目录上下文但不保存页令牌值', async () => {
+  const failure = new ApiRequestError('denied', {
+    status: 403,
+    reason: 'permission_denied'
+  });
+  const repo = {
+    async getScan() {
+      return { rootFolderId: 'root' };
+    },
+    async takeNextFolder() {
+      return {
+        folderId: 'folder-1',
+        fullPath: '/Shared',
+        pageToken: 'page-secret'
+      };
+    }
+  };
+  const client = {
+    async listFolderPage() {
+      throw failure;
+    }
+  };
+
+  await assert.rejects(processNextScanPage({ repo, client, scanId: 'scan-context' }), (error) => {
+    assert.deepEqual(error.diagnosticContext, {
+      scanId: 'scan-context',
+      folderId: 'folder-1',
+      folderPath: '/Shared',
+      hasPageToken: true
+    });
+    return true;
+  });
 });

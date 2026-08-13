@@ -507,3 +507,20 @@ test('fetch 网络失败转换为可分类的 network 错误且不泄露原异�
     return true;
   });
 });
+
+test('目录列表 API 错误保留方法和 pathname 但不保留查询参数', async () => {
+  const { client } = makeClient([
+    jsonResponse({ error: 'permission_denied' }, { status: 403 })
+  ]);
+
+  await assert.rejects(client.listFolderPage({
+    parentId: 'folder-secret',
+    pageToken: 'page-secret'
+  }), (error) => {
+    assert.equal(error.operation, 'GET /drive/v1/files');
+    assert.equal(error.status, 403);
+    assert.equal(error.reason, 'permission_denied');
+    assert.doesNotMatch(error.operation, /folder-secret|page-secret|\?/);
+    return true;
+  });
+});

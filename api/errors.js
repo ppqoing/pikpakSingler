@@ -6,7 +6,8 @@ export class ApiRequestError extends Error {
     status = 0,
     retryAfterMs,
     reason = 'api-error',
-    apiCode = 0
+    apiCode = 0,
+    operation
   } = {}) {
     super(String(message || 'PikPak API request failed'));
     this.name = 'ApiRequestError';
@@ -15,6 +16,7 @@ export class ApiRequestError extends Error {
     this.retryAfterMs = Number.isFinite(retryAfterMs) ? retryAfterMs : undefined;
     this.reason = String(reason || 'api-error');
     this.apiCode = Number(apiCode) || 0;
+    this.operation = operation ? String(operation) : undefined;
   }
 }
 

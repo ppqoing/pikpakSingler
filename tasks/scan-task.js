@@ -30,10 +30,21 @@ export async function processNextScanPage({ repo, client, scanId }) {
     return { state: 'complete' };
   }
 
-  const page = await client.listFolderPage({
-    parentId: folder.folderId === scan.rootFolderId ? '' : folder.folderId,
-    pageToken: folder.pageToken
-  });
+  let page;
+  try {
+    page = await client.listFolderPage({
+      parentId: folder.folderId === scan.rootFolderId ? '' : folder.folderId,
+      pageToken: folder.pageToken
+    });
+  } catch (error) {
+    error.diagnosticContext = {
+      scanId,
+      folderId: folder.folderId,
+      folderPath: folder.fullPath,
+      hasPageToken: Boolean(folder.pageToken)
+    };
+    throw error;
+  }
   const entries = page.files
     .map(entry => normalizeEntry(entry, folder.fullPath))
     .filter(entry => entry.kind === 'drive#folder' || isScannableFile(entry));

@@ -176,17 +176,25 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
   }
 
   async function requestJson(url, init, auth, { allowEmpty = false } = {}) {
+    const operation = `${String(init?.method || 'GET').toUpperCase()} ${new URL(url).pathname}`;
     let response;
     try {
       response = await fetchImpl(url, { credentials: 'omit', ...init });
     } catch {
       throw new ApiRequestError('PikPak network request failed', {
         kind: 'network',
-        reason: 'network-error'
+        reason: 'network-error',
+        operation
       });
     }
 
-    const payload = await readJson(response, { allowEmpty, nowMs: currentTime(now) });
+    let payload;
+    try {
+      payload = await readJson(response, { allowEmpty, nowMs: currentTime(now) });
+    } catch (error) {
+      if (error instanceof ApiRequestError && !error.operation) error.operation = operation;
+      throw error;
+    }
     if (!response.ok || payloadHasError(payload)) {
       const secrets = secretsFrom(auth);
       throw new ApiRequestError(safeErrorMessage(response.status, payload, secrets), {
@@ -194,7 +202,8 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
         status: response.status,
         retryAfterMs: retryAfterMs(response, currentTime(now)),
         reason: safeReason(response.status, payload, secrets),
-        apiCode: payload?.error_code
+        apiCode: payload?.error_code,
+        operation
       });
     }
     return payload;
