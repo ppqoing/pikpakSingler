@@ -6,6 +6,14 @@ const PUBLIC_FIELDS = [
   'hasPageToken', 'fileCount', 'folderCount', 'attempt', 'decision',
   'nextRetryAt', 'message'
 ];
+const STRING_FIELDS = new Set([
+  'level', 'event', 'jobId', 'scanId', 'taskType', 'stage',
+  'kind', 'reason', 'folderId', 'folderPath', 'decision', 'message'
+]);
+const NUMBER_FIELDS = new Set([
+  'apiCode', 'fileCount', 'folderCount', 'attempt', 'nextRetryAt'
+]);
+const SENSITIVE_ASSIGNMENT = /(["']?\b(?:authorization|cookie|password|passphrase|request[\s_-]?headers?|response[\s_-]?body|device[\s_-]?signature|(?:access|refresh|captcha)[\s_-]?token)\b["']?\s*[:=]\s*).*/gi;
 
 export function createDiagnosticLogger({
   repository,
@@ -20,7 +28,7 @@ export function createDiagnosticLogger({
     for (const field of PUBLIC_FIELDS) {
       const value = field === 'operation'
         ? normalizeOperation(event[field])
-        : sanitizeValue(event[field]);
+        : sanitizeField(field, event[field]);
       if (value !== undefined) entry[field] = value;
     }
     await repository.append(entry);
@@ -51,14 +59,31 @@ export function createDiagnosticLogger({
   }
 }
 
-function sanitizeValue(value) {
-  if (value === undefined) return undefined;
-  return typeof value === 'string' ? redactApiMessage(value) : value;
+function sanitizeField(field, value) {
+  if (STRING_FIELDS.has(field)) {
+    return typeof value === 'string' ? redactDiagnosticString(value) : undefined;
+  }
+  if (NUMBER_FIELDS.has(field)) return Number.isFinite(value) ? value : undefined;
+  if (field === 'hasPageToken') return typeof value === 'boolean' ? value : undefined;
+  if (field === 'status') {
+    if (typeof value === 'string') return redactDiagnosticString(value);
+    return Number.isFinite(value) ? value : undefined;
+  }
+  return undefined;
+}
+
+function redactDiagnosticString(value) {
+  return redactApiMessage(value).replace(SENSITIVE_ASSIGNMENT, (match, prefix) => {
+    if (/authorization/i.test(prefix) && /bearer\s+\[redacted\]$/i.test(match)) {
+      return `${prefix}Bearer [redacted]`;
+    }
+    return `${prefix}[redacted]`;
+  });
 }
 
 function normalizeOperation(value) {
   if (typeof value !== 'string') return undefined;
-  const match = /^\s*([a-z]+)\s+(\S+)/i.exec(redactApiMessage(value));
+  const match = /^\s*([a-z]+)\s+(\S+)/i.exec(redactDiagnosticString(value));
   if (!match) return undefined;
 
   try {

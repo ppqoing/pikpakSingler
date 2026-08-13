@@ -4,6 +4,9 @@ export function createDiagnosticLogRepository(db) {
   return { append, list };
 
   async function append(entry) {
+    if (!Number.isFinite(entry?.timestamp)) {
+      throw new TypeError('日志 timestamp 必须是有限数字');
+    }
     const transaction = db.transaction('diagnosticLogs', 'readwrite');
     const completed = transactionDone(transaction);
     const logs = transaction.objectStore('diagnosticLogs');
@@ -23,6 +26,9 @@ export function createDiagnosticLogRepository(db) {
   }
 
   async function list({ jobId, limit = MAX_LOG_ENTRIES } = {}) {
+    const maximum = Math.max(0, Number.isFinite(limit) ? Math.floor(limit) : MAX_LOG_ENTRIES);
+    if (maximum === 0) return [];
+
     const transaction = db.transaction('diagnosticLogs');
     const completed = transactionDone(transaction);
     const store = transaction.objectStore('diagnosticLogs');
@@ -30,7 +36,6 @@ export function createDiagnosticLogRepository(db) {
     const records = await readAll(source, jobId === undefined ? undefined : jobId);
     await completed;
 
-    const maximum = Math.max(0, Number.isFinite(limit) ? Math.floor(limit) : MAX_LOG_ENTRIES);
     return records
       .sort(compareByTimestampAndId)
       .slice(-maximum)

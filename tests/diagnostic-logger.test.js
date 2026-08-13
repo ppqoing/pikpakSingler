@@ -37,6 +37,28 @@ test('日志仓库只保留最新 2000 条并可按任务读取', async () => {
   });
 });
 
+test('日志仓库的零和负数 limit 均返回空列表', async () => {
+  await useDiagnosticRepository(async repository => {
+    await repository.append({ timestamp: 1, jobId: 'job-a', event: 'started' });
+
+    assert.deepEqual(await repository.list({ limit: 0 }), []);
+    assert.deepEqual(await repository.list({ limit: -1 }), []);
+    assert.deepEqual(await repository.list({ jobId: 'job-a', limit: 0 }), []);
+  });
+});
+
+test('日志仓库拒绝缺失或非法时间戳且容量始终不超过 2000 条', async () => {
+  await useDiagnosticRepository(async repository => {
+    for (let sequence = 1; sequence <= 2_000; sequence += 1) {
+      await repository.append({ timestamp: sequence, sequence });
+    }
+
+    await assert.rejects(repository.append({ sequence: 2_001 }), /timestamp/i);
+    await assert.rejects(repository.append({ timestamp: Number.NaN, sequence: 2_002 }), /timestamp/i);
+    assert.equal((await repository.list({ limit: 2_100 })).length, 2_000);
+  });
+});
+
 test('日志只保存白名单字段且导出内容不泄露凭证与响应正文', async () => {
   await useDiagnosticRepository(async repository => {
     const downloads = {
@@ -82,5 +104,85 @@ test('日志只保存白名单字段且导出内容不泄露凭证与响应正�
     });
     assert.equal(downloads.calls[0].saveAs, false);
     assert.equal(downloads.calls[0].conflictAction, 'uniquify');
+  });
+});
+
+test('白名单字段收到对象或数组时直接丢弃且不持久化嵌套秘密', async () => {
+  await useDiagnosticRepository(async repository => {
+    const downloads = {
+      calls: [],
+      async download(options) {
+        this.calls.push(options);
+        return 18;
+      }
+    };
+    const logger = createDiagnosticLogger({
+      repository,
+      downloads,
+      getVersion: () => '1.2.3',
+      now: () => Date.parse('2026-08-13T02:00:00.000Z')
+    });
+
+    const stored = await logger.record({
+      event: 'task-failed',
+      jobId: 'job-nested',
+      message: { headers: { Cookie: 'nested-cookie', Authorization: 'Basic nested-auth' } },
+      reason: ['refreshToken=nested-refresh'],
+      folderPath: { password: 'nested-password' },
+      decision: [{ deviceSignature: 'nested-signature' }],
+      status: { requestHeaders: 'nested-request-headers' },
+      kind: { responseBody: 'nested-response-body' },
+      hasPageToken: { value: true },
+      fileCount: [42]
+    });
+    await logger.exportLogs({ jobId: 'job-nested', taskType: 'scan' });
+    const text = decodeURIComponent(downloads.calls[0].url.split(',')[1]);
+
+    assert.deepEqual(stored, {
+      timestamp: Date.parse('2026-08-13T02:00:00.000Z'),
+      event: 'task-failed',
+      jobId: 'job-nested'
+    });
+    assert.doesNotMatch(text, /nested-cookie|nested-auth|nested-refresh|nested-password/i);
+    assert.doesNotMatch(text, /nested-signature|nested-request-headers|nested-response-body/i);
+  });
+});
+
+test('所有字符串白名单字段屏蔽敏感键值和任意 Authorization 内容', async () => {
+  await useDiagnosticRepository(async repository => {
+    const downloads = {
+      calls: [],
+      async download(options) {
+        this.calls.push(options);
+        return 19;
+      }
+    };
+    const logger = createDiagnosticLogger({
+      repository,
+      downloads,
+      getVersion: () => '1.2.3',
+      now: () => Date.parse('2026-08-13T03:00:00.000Z')
+    });
+
+    await logger.record({
+      event: 'responseBody=response-secret',
+      jobId: 'job-sensitive',
+      stage: 'Cookie: cookie-secret',
+      status: 'Authorization: Basic auth-secret',
+      kind: 'password=password-secret',
+      reason: 'refreshToken=refresh-secret',
+      folderId: 'captcha_token=captcha-secret',
+      folderPath: 'deviceSignature=signature-secret',
+      decision: 'requestHeaders=headers-secret',
+      message: 'access_token=access-secret'
+    });
+    await logger.exportLogs({ jobId: 'job-sensitive', taskType: 'scan' });
+    const text = decodeURIComponent(downloads.calls[0].url.split(',')[1]);
+
+    assert.doesNotMatch(
+      text,
+      /response-secret|cookie-secret|auth-secret|password-secret|refresh-secret|captcha-secret|signature-secret|headers-secret|access-secret/i
+    );
+    assert.match(text, /\[redacted\]/);
   });
 });
