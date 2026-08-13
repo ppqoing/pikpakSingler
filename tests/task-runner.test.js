@@ -7,11 +7,19 @@ import { apiError } from './helpers/pikpak-fixtures.js';
 
 const NOW = 1_700_000_000_000;
 
-function createHarness({ jobs: initialJobs, processScan, processTrash, now = NOW } = {}) {
+function createHarness({
+  jobs: initialJobs,
+  processScan,
+  processTrash,
+  diagnostics,
+  now = NOW,
+} = {}) {
   const jobs = new Map((initialJobs || [{ id: 'scan-job', type: 'scan', status: 'pending', attempt: 0 }])
     .map(job => [job.id, { ...job }]));
   const events = [];
   const scheduled = [];
+  const diagnosticEvents = [];
+  const exports = [];
   let nowMs = now;
   const repo = {
     async getJob(jobId) { return jobs.get(jobId) || null; },
@@ -38,6 +46,16 @@ function createHarness({ jobs: initialJobs, processScan, processTrash, now = NOW
       return this.active.delete(name);
     },
   };
+  const taskDiagnostics = diagnostics || {
+    async record(event) {
+      diagnosticEvents.push({ ...event });
+      events.push(['diagnostic-record', event.event]);
+    },
+    async exportLogs(options) {
+      exports.push({ ...options });
+      events.push(['diagnostic-export', options.jobId]);
+    },
+  };
   const runner = createTaskRunner({
     repo,
     alarms,
@@ -52,6 +70,7 @@ function createHarness({ jobs: initialJobs, processScan, processTrash, now = NOW
     processNextScanPage: processScan || (async () => ({ state: 'complete' })),
     processNextTrashBatch: processTrash || (async () => ({ state: 'complete' })),
     client: {},
+    diagnostics: taskDiagnostics,
   });
   return {
     runner,
@@ -60,6 +79,8 @@ function createHarness({ jobs: initialJobs, processScan, processTrash, now = NOW
     jobs,
     events,
     scheduled,
+    diagnosticEvents,
+    exports,
     setNow(value) { nowMs = value; },
   };
 }
@@ -372,4 +393,135 @@ test('按 job.type 分派且恢复 running、pending、到期 retry，并保留�
   });
   assert.equal(harness.jobs.get('paused').status, 'paused-auth');
   assert.equal(harness.jobs.get('failed').status, 'failed');
+});
+
+test('终止失败先持久化并清 alarm，再记录安全上下文和自动导出一次', async () => {
+  const error = apiError(403, { reason: 'permission_denied' });
+  error.apiCode = 7;
+  error.operation = 'GET /drive/v1/files';
+  error.diagnosticContext = {
+    scanId: 'scan-job',
+    folderId: 'f1',
+    folderPath: '/Shared',
+    hasPageToken: true,
+  };
+  const harness = createHarness({ processScan: async () => { throw error; } });
+
+  assert.deepEqual(await harness.runner.pump('scan-job'), { state: 'failed' });
+  assert.equal(harness.jobs.get('scan-job').status, 'failed');
+  assert.deepEqual(harness.diagnosticEvents.at(-1), {
+    level: 'error',
+    event: 'task-failed',
+    jobId: 'scan-job',
+    scanId: 'scan-job',
+    taskType: 'scan',
+    status: 403,
+    kind: 'api',
+    reason: 'permission_denied',
+    apiCode: 7,
+    operation: 'GET /drive/v1/files',
+    folderId: 'f1',
+    folderPath: '/Shared',
+    hasPageToken: true,
+    attempt: 0,
+    decision: 'terminal',
+  });
+  assert.deepEqual(harness.exports, [
+    { jobId: 'scan-job', taskType: 'scan', automatic: true },
+  ]);
+
+  const failedPersist = harness.events.findIndex(event => (
+    event[0] === 'persist' && event[2].status === 'failed'
+  ));
+  const clearAlarm = harness.events.findIndex((event, index) => (
+    index > failedPersist && event[0] === 'clear-alarm'
+  ));
+  const diagnosticRecord = harness.events.findIndex(event => event[0] === 'diagnostic-record');
+  const diagnosticExport = harness.events.findIndex(event => event[0] === 'diagnostic-export');
+  assert.ok(failedPersist < clearAlarm);
+  assert.ok(clearAlarm < diagnosticRecord);
+  assert.ok(diagnosticRecord < diagnosticExport);
+});
+
+test('诊断存储和自动下载失败不覆盖任务终态或 alarm 顺序', async () => {
+  const harness = createHarness({
+    processScan: async () => { throw apiError(403, { reason: 'permission_denied' }); },
+    diagnostics: {
+      async record() { throw new Error('log store unavailable'); },
+      async exportLogs() { throw new Error('downloads unavailable'); },
+    },
+  });
+
+  assert.deepEqual(await harness.runner.pump('scan-job'), { state: 'failed' });
+  assert.equal(harness.jobs.get('scan-job').status, 'failed');
+  assert.equal(harness.alarms.active.size, 0);
+  const failedPersist = harness.events.findIndex(event => (
+    event[0] === 'persist' && event[2].status === 'failed'
+  ));
+  const clearAlarm = harness.events.findIndex(event => event[0] === 'clear-alarm');
+  assert.ok(failedPersist >= 0 && failedPersist < clearAlarm);
+});
+
+test('429 和 5xx 记录 task-retry 与 nextRetryAt 且不自动导出', async () => {
+  for (const [status, retryAfterMs] of [[429, 9_000], [503, undefined]]) {
+    const error = apiError(status, { retryAfterMs, reason: `retry-${status}` });
+    error.operation = 'GET /drive/v1/files';
+    const harness = createHarness({ processScan: async () => { throw error; } });
+
+    assert.deepEqual(await harness.runner.pump('scan-job'), { state: 'retry-wait' });
+    const expectedRetryAt = NOW + (retryAfterMs || 5_000);
+    assert.deepEqual(harness.diagnosticEvents.at(-1), {
+      level: 'warn',
+      event: 'task-retry',
+      jobId: 'scan-job',
+      scanId: 'scan-job',
+      taskType: 'scan',
+      status,
+      kind: 'api',
+      reason: `retry-${status}`,
+      operation: 'GET /drive/v1/files',
+      attempt: 1,
+      decision: 'retry',
+      nextRetryAt: expectedRetryAt,
+    });
+    assert.equal(harness.jobs.get('scan-job').nextRetryAt, expectedRetryAt);
+    assert.deepEqual(harness.exports, []);
+  }
+});
+
+test('auth 和 captcha 记录 task-paused-auth 且不自动导出', async () => {
+  for (const kind of ['auth', 'captcha']) {
+    const harness = createHarness({
+      processScan: async () => { throw apiError(401, { kind, reason: `${kind}-required` }); },
+    });
+
+    assert.deepEqual(await harness.runner.pump('scan-job'), { state: 'paused-auth' });
+    assert.deepEqual(harness.diagnosticEvents.at(-1), {
+      level: 'warn',
+      event: 'task-paused-auth',
+      jobId: 'scan-job',
+      scanId: 'scan-job',
+      taskType: 'scan',
+      status: 401,
+      kind,
+      reason: kind,
+      attempt: 0,
+      decision: 'pause-auth',
+    });
+    assert.deepEqual(harness.exports, []);
+  }
+});
+
+test('完成和主动取消在终态持久化及清 alarm 后记录生命周期事件', async () => {
+  const completed = createHarness();
+  assert.deepEqual(await completed.runner.pump('scan-job'), { state: 'completed' });
+  assert.equal(completed.diagnosticEvents.at(-1).event, 'task-completed');
+  assert.equal(completed.diagnosticEvents.at(-1).taskType, 'scan');
+
+  const cancelled = createHarness();
+  await cancelled.runner.cancel('scan-job');
+  assert.equal(cancelled.diagnosticEvents.at(-1).event, 'task-cancelled');
+  assert.equal(cancelled.diagnosticEvents.at(-1).taskType, 'scan');
+  assert.deepEqual(completed.exports, []);
+  assert.deepEqual(cancelled.exports, []);
 });
