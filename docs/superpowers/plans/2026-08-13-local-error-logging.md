@@ -32,6 +32,7 @@
 - Modify: `background/service-worker.js`, `background/message-router.js` — 装配诊断服务和公开手动导出消息。
 - Modify: `dashboard/dashboard-model.js`, `dashboard/index.html`, `dashboard/app.js` — “导出诊断日志”按钮。
 - Modify: `manifest.json` — 增加 `downloads` 权限。
+- Modify: `scripts/check-runtime.mjs`, `scripts/build-package.ps1` — 将 `diagnostics/` 纳入运行时检查和发行包，并保持危险云端下载检查。
 - Modify: relevant tests — 保留跨功能回归边界。
 
 ---
@@ -361,6 +362,8 @@ git commit -m "feat: log task failures and auto export"
 - Modify: `dashboard/index.html`
 - Modify: `dashboard/app.js`
 - Modify: `manifest.json`
+- Modify: `scripts/check-runtime.mjs`
+- Modify: `scripts/build-package.ps1`
 - Modify: `tests/helpers/chrome-mock.js`
 - Modify: `tests/message-router.test.js`
 - Modify: `tests/dashboard-model.test.js`
@@ -394,6 +397,8 @@ test('EXPORT_DIAGNOSTIC_LOGS 只导出当前任务日志', async () => {
 - [ ] **Step 2: 写 manifest 和真实默认装配失败测试**
 
 `tests/manifest.test.js` 断言 `permissions` 包含 `downloads`，并继续断言不存在永久删除、下载云端文件、遥测或外域权限。扩展 service worker 的真实 loader 测试，提供 `chromeApi.downloads.download` 并确保 diagnostics 被注入 runner/router。
+
+同时把 `diagnostics` 加入 `scripts/check-runtime.mjs`、`scripts/build-package.ps1` 和 `tests/manifest.test.js` 的运行时目录清单。危险检查继续禁止 PikPak 文件内容下载字段；本地 `chrome.downloads` 日志导出属于允许的诊断输出。
 
 - [ ] **Step 3: 运行 RED**
 
@@ -436,7 +441,7 @@ Run: `node --test tests/message-router.test.js tests/dashboard-model.test.js tes
 Expected: PASS。
 
 ```powershell
-git add background/service-worker.js background/message-router.js dashboard/dashboard-model.js dashboard/index.html dashboard/app.js manifest.json tests/helpers/chrome-mock.js tests/message-router.test.js tests/dashboard-model.test.js tests/manifest.test.js
+git add background/service-worker.js background/message-router.js dashboard/dashboard-model.js dashboard/index.html dashboard/app.js manifest.json scripts/check-runtime.mjs scripts/build-package.ps1 tests/helpers/chrome-mock.js tests/message-router.test.js tests/dashboard-model.test.js tests/manifest.test.js
 git commit -m "feat: expose diagnostic log downloads"
 ```
 
@@ -488,4 +493,3 @@ Expected: 无空白错误；只存在明确说明的忽略构建产物。
 git add .superpowers/sdd/2026-08-07-pikpak-deduplicator/local-error-logging-verification.md
 git commit -m "docs: record diagnostic logging verification"
 ```
-
