@@ -243,6 +243,16 @@ export function createPikPakClient({ fetchImpl = globalThis.fetch, authStore, no
       if (error instanceof ApiRequestError && error.reason === 'invalid_grant') {
         await authStore.clear();
       }
+      if (error instanceof ApiRequestError && (error.status === 403 || error.apiCode === 7)) {
+        await authStore.clear();
+        throw new ApiRequestError('PikPak login refresh was rejected', {
+          kind: 'auth',
+          status: error.status,
+          reason: 'refresh-rejected',
+          apiCode: error.apiCode,
+          operation: error.operation
+        });
+      }
       throw error;
     }
 

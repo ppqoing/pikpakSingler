@@ -249,6 +249,30 @@ test('刷新 invalid_grant 清除登录态并暂停认证', async () => {
   assert.equal(authStore.snapshot, null);
 });
 
+test('刷新接口 403 code 7 清除陈旧登录态并暂停认证', async () => {
+  const expiring = makeAuthSnapshot({ clientId: '', accessExpiresAt: FIXED_NOW });
+  const { client, authStore } = makeClient([
+    jsonResponse({ error: 'permission_denied', error_code: 7 }, { status: 403 })
+  ], expiring);
+
+  await assert.rejects(client.checkLogin(), (error) => {
+    assert.ok(error instanceof ApiRequestError);
+    assert.equal(error.kind, 'auth');
+    assert.equal(error.reason, 'refresh-rejected');
+    assert.equal(error.status, 403);
+    assert.equal(error.apiCode, 7);
+    assert.equal(error.operation, 'POST /v1/auth/token');
+    assert.deepEqual(classifyRetry(error, { attempt: 0, nowMs: FIXED_NOW }), {
+      kind: 'pause-auth',
+      reason: 'auth'
+    });
+    assert.doesNotMatch(error.message, /access-secret|refresh-secret|captcha-secret|device-secret/);
+    return true;
+  });
+  assert.equal(authStore.clearCount, 1);
+  assert.equal(authStore.snapshot, null);
+});
+
 test('刷新请求携带网页版 client_secret', async () => {
   const snapshot = makeAuthSnapshot({ clientId: '', accessExpiresAt: FIXED_NOW });
   const { client, requests } = makeClient([
