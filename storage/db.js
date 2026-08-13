@@ -1,5 +1,5 @@
 const DATABASE_NAME = 'pikpak-deduplicator';
-const DATABASE_VERSION = 2;
+const DATABASE_VERSION = 3;
 const keyRanges = new WeakMap();
 
 export async function openDedupDatabase({
@@ -30,6 +30,11 @@ function upgradeSchema(db, transaction, oldVersion) {
   if (oldVersion < 2) {
     const trashResults = transaction.objectStore('trashResults');
     trashResults.createIndex('byJobStatus', ['jobId', 'status']);
+  }
+  if (oldVersion < 3) {
+    const logs = db.createObjectStore('diagnosticLogs', { keyPath: 'id', autoIncrement: true });
+    logs.createIndex('byTimestamp', 'timestamp');
+    logs.createIndex('byJob', 'jobId');
   }
   transaction.onabort = () => db.close();
 }

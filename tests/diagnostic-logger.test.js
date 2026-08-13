@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
+
+import { createDiagnosticLogger } from '../diagnostics/diagnostic-logger.js';
+import { openDedupDatabase } from '../storage/db.js';
+import { createDiagnosticLogRepository } from '../storage/diagnostic-log-repository.js';
+import { deleteRepositoryDatabase } from './helpers/repository-fixture.js';
+
+async function useDiagnosticRepository(run) {
+  await deleteRepositoryDatabase();
+  const db = await openDedupDatabase({ indexedDB, IDBKeyRange });
+  try {
+    return await run(createDiagnosticLogRepository(db));
+  } finally {
+    db.close();
+    await deleteRepositoryDatabase();
+  }
+}
+
+test('日志仓库只保留最新 2000 条并可按任务读取', async () => {
+  await useDiagnosticRepository(async repository => {
+    for (let sequence = 1; sequence <= 2_005; sequence += 1) {
+      await repository.append({
+        timestamp: sequence,
+        jobId: sequence % 2 ? 'job-a' : 'job-b',
+        sequence
+      });
+    }
+
+    const all = await repository.list({ limit: 2_100 });
+    assert.equal(all.length, 2_000);
+    assert.equal(all[0].sequence, 6);
+    assert.equal(all.at(-1).sequence, 2_005);
+    assert.ok((await repository.list({ jobId: 'job-a' })).every(item => item.jobId === 'job-a'));
+  });
+});
+
+test('日志只保存白名单字段且导出内容不泄露凭证与响应正文', async () => {
+  await useDiagnosticRepository(async repository => {
+    const downloads = {
+      calls: [],
+      async download(options) {
+        this.calls.push(options);
+        return 17;
+      }
+    };
+    const logger = createDiagnosticLogger({
+      repository,
+      downloads,
+      getVersion: () => '1.2.3',
+      now: () => Date.parse('2026-08-13T01:02:03.000Z')
+    });
+
+    const stored = await logger.record({
+      event: 'task-failed', level: 'error', jobId: 'job-1',
+      operation: 'GET /drive/v1/files?token=secret', reason: 'permission_denied',
+      message: 'Authorization: Bearer access-secret',
+      accessToken: 'access-secret', responseBody: 'private-body'
+    });
+    const result = await logger.exportLogs({ jobId: 'job-1', taskType: 'scan' });
+    const text = decodeURIComponent(downloads.calls[0].url.split(',')[1]);
+
+    assert.deepEqual(stored, {
+      timestamp: Date.parse('2026-08-13T01:02:03.000Z'),
+      event: 'task-failed',
+      level: 'error',
+      jobId: 'job-1',
+      operation: 'GET /drive/v1/files',
+      reason: 'permission_denied',
+      message: 'Authorization: Bearer [redacted]'
+    });
+    assert.match(text, /GET \/drive\/v1\/files/);
+    assert.match(text, /permission_denied/);
+    assert.doesNotMatch(text, /access-secret|private-body|responseBody|accessToken|\?token=/i);
+    assert.match(result.filename, /^PikPak-Deduplicator\/logs\/pikpak-scan-job-1-/);
+    assert.deepEqual(result, {
+      downloadId: 17,
+      filename: result.filename,
+      count: 1
+    });
+    assert.equal(downloads.calls[0].saveAs, false);
+    assert.equal(downloads.calls[0].conflictAction, 'uniquify');
+  });
+});

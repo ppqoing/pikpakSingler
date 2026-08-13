@@ -18,7 +18,7 @@ import {
 test('数据库创建全部仓库和关键索引', async () => {
   await useRepository(async ({ db }) => {
     assert.deepEqual([...db.objectStoreNames].sort(), [
-      'duplicateGroups', 'files', 'folderQueue', 'jobs',
+      'diagnosticLogs', 'duplicateGroups', 'files', 'folderQueue', 'jobs',
       'scanRuns', 'selection', 'trashResults'
     ]);
 
@@ -30,9 +30,9 @@ test('数据库创建全部仓库和关键索引', async () => {
   });
 });
 
-test('版本 1 数据库升级到版本 2 时保留任务快照并添加状态索引', async () => {
+test('版本 2 数据库升级到版本 3 时保留任务快照并添加诊断日志仓库', async () => {
   await deleteRepositoryDatabase();
-  const legacyRequest = indexedDB.open('pikpak-deduplicator', 1);
+  const legacyRequest = indexedDB.open('pikpak-deduplicator', 2);
   legacyRequest.onupgradeneeded = () => {
     const db = legacyRequest.result;
     db.createObjectStore('scanRuns', { keyPath: 'id' });
@@ -43,6 +43,7 @@ test('版本 1 数据库升级到版本 2 时保留任务快照并添加状态�
     db.createObjectStore('jobs', { keyPath: 'id' });
     const trashResults = db.createObjectStore('trashResults', { keyPath: ['jobId', 'fileId'] });
     trashResults.createIndex('byJob', 'jobId');
+    trashResults.createIndex('byJobStatus', ['jobId', 'status']);
   };
   const legacyDb = await requestResult(legacyRequest);
   const legacyTx = legacyDb.transaction(['jobs', 'trashResults'], 'readwrite');
@@ -63,7 +64,11 @@ test('版本 1 数据库升级到版本 2 时保留任务快照并添加状态�
 
   const upgraded = await openDedupDatabase({ indexedDB, IDBKeyRange });
   try {
-    assert.equal(upgraded.version, 2);
+    assert.equal(upgraded.version, 3);
+    assert.equal(upgraded.objectStoreNames.contains('diagnosticLogs'), true);
+    const logStore = upgraded.transaction('diagnosticLogs').objectStore('diagnosticLogs');
+    assert.equal(logStore.indexNames.contains('byTimestamp'), true);
+    assert.equal(logStore.indexNames.contains('byJob'), true);
     const tx = upgraded.transaction('trashResults');
     const store = tx.objectStore('trashResults');
     assert.equal(store.indexNames.contains('byJobStatus'), true);
