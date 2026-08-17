@@ -4,7 +4,7 @@
 
 **Goal:** 保留现有 Edge 产物，并新增可在 Google Chrome 本地加载的独立产物和可重复的真实 Chrome 自动烟雾测试。
 
-**Architecture:** Chrome 与 Edge 共用现有 Manifest V3 运行时。构建脚本通过浏览器参数选择输出目录和 ZIP 名称；Chrome 烟雾测试使用临时用户数据目录启动本机 Chrome，通过 DevTools Protocol 打开扩展管理页并验证后台消息往返，不访问真实 PikPak 数据。
+**Architecture:** Chrome 与 Edge 共用现有 Manifest V3 运行时。构建脚本通过浏览器参数选择输出目录和 ZIP 名称；自动烟雾测试使用临时用户数据目录启动 Chrome for Testing，通过 DevTools Protocol 打开扩展管理页并验证后台消息往返。Chrome Stable 137+ 不支持命令行加载扩展，因此本地安装验收通过开发者模式完成。
 
 **Tech Stack:** Microsoft Edge/Google Chrome Manifest V3、Node.js 22、Windows PowerShell、Node.js Test Runner、Chrome DevTools Protocol。
 
@@ -99,12 +99,12 @@ git commit -m "build: add Chrome extension package"
 - Modify: `package.json`
 
 **Interfaces:**
-- Consumes: `dist/chrome-stage`、本机 Chrome 路径或 `CHROME_PATH`。
+- Consumes: `dist/chrome-stage`、`CHROME_FOR_TESTING_PATH` 或显式兼容测试二进制 `CHROME_PATH`。
 - Produces: `findChromeExecutable()`、`buildChromeArguments()`、`findInstalledExtensionId()`、`assertDashboardSnapshot()`；npm 命令 `test:chrome`。
 
 - [ ] **Step 1: 写烟雾测试辅助函数的失败测试**
 
-测试标准路径回退、隔离启动参数、从 Chrome Preferences 找到与 `chrome-stage` 路径一致的扩展 ID，以及下列页面快照验证：
+测试拒绝回退到普通 Chrome Stable、隔离启动参数、从 Chrome Preferences 找到与 `chrome-stage` 路径一致的扩展 ID，以及下列页面快照验证：
 
 ```js
 assertDashboardSnapshot({
@@ -148,7 +148,7 @@ Expected: FAIL with `ERR_MODULE_NOT_FOUND` for `scripts/chrome-smoke-lib.mjs`。
 
 `scripts/test-chrome-local.mjs` 必须：
 
-1. 校验 `dist/chrome-stage/manifest.json` 存在；
+1. 校验 `dist/chrome-stage/manifest.json` 存在并要求 `CHROME_FOR_TESTING_PATH` 或 `CHROME_PATH`；
 2. 创建 `os.tmpdir()` 下的唯一用户数据目录；
 3. 启动 Chrome 并轮询 `DevToolsActivePort`；
 4. 轮询 `Default/Preferences` 得到扩展 ID；
@@ -199,13 +199,13 @@ Expected: 全部 PASS。
 
 - [ ] **Step 3: 构建并运行本机 Chrome 自动测试**
 
-Run: `npm run test:chrome`
+Run: `$env:CHROME_FOR_TESTING_PATH='<chrome-for-testing>\chrome.exe'; npm run test:chrome`
 
-Expected: 输出 Chrome 可执行文件、扩展 ID、管理页检查结果和 `GET_STATE` 成功结果，退出码 0。若 Windows 沙箱阻止 GUI 启动，使用已经获批的 GUI 权限重跑；不能改用用户默认 Chrome 配置。
+Expected: 输出 Chrome for Testing 可执行文件、扩展 ID、管理页检查结果和 `GET_STATE` 成功结果，退出码 0。若 Windows 沙箱阻止 GUI 启动，使用已经获批的 GUI 权限重跑；不能改用用户默认 Chrome 配置。
 
 - [ ] **Step 4: 使用 Computer Use 做可见页面核对**
 
-读取 Computer Use 的 `guidance.md`、`api.md` 和 `confirmations.md`，锁定测试 Chrome 窗口，截图确认管理页显示 Chrome 中的扩展 UI。不得点击“开始新扫描”或“移入回收站”。
+读取 Computer Use 的 `guidance.md`、`api.md` 和 `confirmations.md`，启动普通 Chrome Stable 的隔离配置，在 `chrome://extensions/` 开发者模式加载 `dist/chrome-stage`，截图确认管理页显示扩展 UI。加载解压扩展属于必须即时确认的安装动作；不得点击“开始新扫描”或“移入回收站”。
 
 - [ ] **Step 5: 完整回归与提交**
 
