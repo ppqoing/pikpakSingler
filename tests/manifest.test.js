@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { access, readFile, readdir } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -122,38 +122,50 @@ test('运行时检查脚本对当前扩展执行完整检查', () => {
 
 test('打包脚本从任意工作目录构建仅含运行时文件的 ZIP', async () => {
   const buildScript = resolve(projectRoot, 'scripts/build-package.ps1');
-  const build = spawnSync('powershell', [
-    '-NoProfile',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    buildScript,
-  ], {
-    cwd: resolve(projectRoot, 'tests'),
-    encoding: 'utf8',
-  });
-  assert.equal(build.status, 0, commandFailure(build));
+  const tempParent = resolve(projectRoot, '.tmp');
+  await mkdir(tempParent, { recursive: true });
+  const outputRoot = await mkdtemp(resolve(tempParent, 'edge-package-'));
 
-  const zipPath = resolve(projectRoot, 'dist/pikpak-deduplicator-1.0.0.zip');
-  const escapedZipPath = zipPath.replaceAll("'", "''");
-  const listArchive = spawnSync('powershell', [
-    '-NoProfile',
-    '-Command',
-    `Add-Type -AssemblyName System.IO.Compression.FileSystem; `
-      + `$archive = [IO.Compression.ZipFile]::OpenRead('${escapedZipPath}'); `
-      + 'try { $archive.Entries.FullName } finally { $archive.Dispose() }',
-  ], { encoding: 'utf8' });
-  assert.equal(listArchive.status, 0, commandFailure(listArchive));
+  try {
+    const build = spawnSync('powershell', [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      buildScript,
+      '-Browser',
+      'edge',
+      '-OutputRoot',
+      outputRoot,
+    ], {
+      cwd: resolve(projectRoot, 'tests'),
+      encoding: 'utf8',
+    });
+    assert.equal(build.status, 0, commandFailure(build));
 
-  const actualEntries = listArchive.stdout.trim().split(/\r?\n/).map((path) => path.replaceAll('\\', '/')).sort();
-  const expectedEntries = ['manifest.json'];
-  for (const directory of runtimeDirectories) {
-    expectedEntries.push(...await collectFiles(directory));
+    const zipPath = resolve(outputRoot, 'pikpak-deduplicator-1.0.0.zip');
+    const escapedZipPath = zipPath.replaceAll("'", "''");
+    const listArchive = spawnSync('powershell', [
+      '-NoProfile',
+      '-Command',
+      `Add-Type -AssemblyName System.IO.Compression.FileSystem; `
+        + `$archive = [IO.Compression.ZipFile]::OpenRead('${escapedZipPath}'); `
+        + 'try { $archive.Entries.FullName } finally { $archive.Dispose() }',
+    ], { encoding: 'utf8' });
+    assert.equal(listArchive.status, 0, commandFailure(listArchive));
+
+    const actualEntries = listArchive.stdout.trim().split(/\r?\n/).map((path) => path.replaceAll('\\', '/')).sort();
+    const expectedEntries = ['manifest.json'];
+    for (const directory of runtimeDirectories) {
+      expectedEntries.push(...await collectFiles(directory));
+    }
+    expectedEntries.sort();
+
+    assert.deepEqual(actualEntries, expectedEntries);
+    assert.ok(actualEntries.includes('manifest.json'));
+    assert.equal(actualEntries.some((path) => /^(?:tests|docs|scripts|node_modules)\//.test(path)), false);
+    assert.equal(actualEntries.some((path) => path.startsWith(`${basename(projectRoot)}/`)), false);
+  } finally {
+    await rm(outputRoot, { recursive: true, force: true, maxRetries: 3 });
   }
-  expectedEntries.sort();
-
-  assert.deepEqual(actualEntries, expectedEntries);
-  assert.ok(actualEntries.includes('manifest.json'));
-  assert.equal(actualEntries.some((path) => /^(?:tests|docs|scripts|node_modules)\//.test(path)), false);
-  assert.equal(actualEntries.some((path) => path.startsWith(`${basename(projectRoot)}/`)), false);
 });
