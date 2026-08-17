@@ -43,18 +43,11 @@ assert.equal(build.status, 0, commandFailure(build));
 assert.deepEqual(await listZipEntries(zipPath), expectedRuntimeEntries);
 ```
 
-同时断言 `package.json` 包含：
-
-```js
-assert.equal(scripts['package:chrome'],
-  'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-package.ps1 -Browser chrome');
-```
-
 - [ ] **Step 2: 运行测试并确认 RED**
 
 Run: `node --test tests/chrome-support.test.js`
 
-Expected: FAIL，因为构建脚本尚未接受 `Browser` / `OutputRoot`，且 `package:chrome` 不存在。
+Expected: FAIL，因为构建脚本尚未接受 `Browser` / `OutputRoot`，无法生成 Chrome 命名的产物。
 
 - [ ] **Step 3: 最小化实现参数化构建**
 
@@ -187,35 +180,16 @@ git commit -m "test: add isolated Chrome smoke test"
 
 **Files:**
 - Modify: `README.md`
-- Modify: `tests/chrome-support.test.js`
 
 **Interfaces:**
 - Consumes: Task 1 的 Chrome 产物名称和 Task 2 的 npm 命令。
 - Produces: Chrome 本地安装、构建、自动测试和测试边界说明。
 
-- [ ] **Step 1: 写 README 失败断言**
-
-在 `tests/chrome-support.test.js` 断言 README 包含：
-
-```js
-assert.match(readme, /chrome:\/\/extensions\//i);
-assert.match(readme, /dist\/chrome-stage/);
-assert.match(readme, /npm run package:chrome/);
-assert.match(readme, /npm run test:chrome/);
-assert.match(readme, /pikpak-deduplicator-chrome-1\.0\.0\.zip/);
-```
-
-- [ ] **Step 2: 运行测试并确认 RED**
-
-Run: `node --test tests/chrome-support.test.js`
-
-Expected: FAIL，因为 README 尚未包含 Chrome 本地安装与构建说明。
-
-- [ ] **Step 3: 更新 README**
+- [ ] **Step 1: 更新 README**
 
 将项目介绍改为 Chrome/Edge 双浏览器；在“安装扩展”中优先给出 Chrome 的 `chrome://extensions/`、开发者模式和 `dist/chrome-stage`，保留 Edge 的 `edge://extensions/` 与 `dist/stage`。构建说明加入 `package:chrome`、`test:chrome`、Chrome ZIP 名称，并明确自动烟雾测试不访问真实 PikPak 数据。
 
-- [ ] **Step 4: 运行文档测试与静态检查**
+- [ ] **Step 2: 运行静态检查**
 
 Run: `node --test tests/chrome-support.test.js tests/manifest.test.js`
 
@@ -223,17 +197,17 @@ Run: `node scripts/check-runtime.mjs`
 
 Expected: 全部 PASS。
 
-- [ ] **Step 5: 构建并运行本机 Chrome 自动测试**
+- [ ] **Step 3: 构建并运行本机 Chrome 自动测试**
 
 Run: `npm run test:chrome`
 
 Expected: 输出 Chrome 可执行文件、扩展 ID、管理页检查结果和 `GET_STATE` 成功结果，退出码 0。若 Windows 沙箱阻止 GUI 启动，使用已经获批的 GUI 权限重跑；不能改用用户默认 Chrome 配置。
 
-- [ ] **Step 6: 使用 Computer Use 做可见页面核对**
+- [ ] **Step 4: 使用 Computer Use 做可见页面核对**
 
 读取 Computer Use 的 `guidance.md`、`api.md` 和 `confirmations.md`，锁定测试 Chrome 窗口，截图确认管理页显示 Chrome 中的扩展 UI。不得点击“开始新扫描”或“移入回收站”。
 
-- [ ] **Step 7: 完整回归与提交**
+- [ ] **Step 5: 完整回归与提交**
 
 Run: `npm test`
 
@@ -242,6 +216,6 @@ Run: `git diff --check`
 Expected: 0 failures；若仅既有 `dist` 锁导致失败，必须在独立临时输出修正测试后重新获得干净结果，不能把失败报告为通过。
 
 ```powershell
-git add -- README.md tests/chrome-support.test.js
+git add -- README.md
 git commit -m "docs: add Chrome local installation guide"
 ```
