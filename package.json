@@ -6,7 +6,9 @@
   "scripts": {
     "test": "node --test",
     "check": "node scripts/check-runtime.mjs && node --test",
-    "package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-package.ps1"
+    "package": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-package.ps1",
+    "package:chrome": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-package.ps1 -Browser chrome",
+    "test:chrome": "npm run package:chrome && node scripts/chrome-local-smoke.mjs"
   },
   "devDependencies": {
     "fake-indexeddb": "^6.2.5"

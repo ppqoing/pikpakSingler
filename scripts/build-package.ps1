@@ -1,13 +1,28 @@
 [CmdletBinding()]
-param()
+param(
+  [ValidateSet('edge', 'chrome')][string]$Browser = 'edge',
+  [string]$OutputRoot = ''
+)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$distDirectory = [IO.Path]::GetFullPath((Join-Path $projectRoot 'dist'))
-$stageDirectory = [IO.Path]::GetFullPath((Join-Path $distDirectory 'stage'))
-$zipPath = [IO.Path]::GetFullPath((Join-Path $distDirectory 'pikpak-deduplicator-1.0.0.zip'))
+$distDirectory = if ([string]::IsNullOrWhiteSpace($OutputRoot)) {
+  [IO.Path]::GetFullPath((Join-Path $projectRoot 'dist'))
+} elseif ([IO.Path]::IsPathRooted($OutputRoot)) {
+  [IO.Path]::GetFullPath($OutputRoot)
+} else {
+  [IO.Path]::GetFullPath((Join-Path $projectRoot $OutputRoot))
+}
+$stageName = if ($Browser -eq 'chrome') { 'chrome-stage' } else { 'stage' }
+$zipName = if ($Browser -eq 'chrome') {
+  'pikpak-deduplicator-chrome-1.0.0.zip'
+} else {
+  'pikpak-deduplicator-1.0.0.zip'
+}
+$stageDirectory = [IO.Path]::GetFullPath((Join-Path $distDirectory $stageName))
+$zipPath = [IO.Path]::GetFullPath((Join-Path $distDirectory $zipName))
 
 function Assert-PathInsideProject {
   param(
@@ -35,14 +50,17 @@ function Assert-NotReparsePoint {
   }
 }
 
-Assert-PathInsideProject -Path $distDirectory -Label 'dist directory'
-Assert-PathInsideProject -Path $stageDirectory -Label 'dist/stage directory'
+Assert-PathInsideProject -Path $distDirectory -Label 'output directory'
+Assert-PathInsideProject -Path $stageDirectory -Label "output/$stageName directory"
 Assert-PathInsideProject -Path $zipPath -Label 'release ZIP'
-Assert-NotReparsePoint -Path $distDirectory -Label 'dist directory'
-Assert-NotReparsePoint -Path $stageDirectory -Label 'dist/stage directory'
+Assert-NotReparsePoint -Path $distDirectory -Label 'output directory'
+Assert-NotReparsePoint -Path $stageDirectory -Label "output/$stageName directory"
 
 if ((Test-Path -LiteralPath $distDirectory) -and -not (Get-Item -LiteralPath $distDirectory).PSIsContainer) {
-  throw "dist must be a directory: $distDirectory"
+  throw "OutputRoot must be a directory: $distDirectory"
+}
+if (-not (Test-Path -LiteralPath $distDirectory)) {
+  New-Item -ItemType Directory -Path $distDirectory -Force | Out-Null
 }
 if (Test-Path -LiteralPath $stageDirectory) {
   Remove-Item -LiteralPath $stageDirectory -Recurse -Force
