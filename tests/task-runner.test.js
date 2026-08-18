@@ -210,6 +210,23 @@ test('每页成功后零延迟调度下一页并刷新 30 秒 watchdog', async (
   assert.equal(harness.jobs.get('scan-job').status, 'completed');
 });
 
+test('wake 在消息事件返回前持久化恢复 alarm，再安排进程内 pump', async () => {
+  const harness = createHarness();
+
+  assert.deepEqual(await harness.runner.wake('scan-job'), { state: 'scheduled' });
+
+  assert.deepEqual(harness.alarms.active.get('pikpak-job:scan-job'), {
+    name: 'pikpak-job:scan-job',
+    when: NOW + 1_000,
+  });
+  const recoveryAlarm = harness.events.findIndex(event => (
+    event[0] === 'alarm' && event[1] === 'pikpak-job:scan-job'
+  ));
+  const inProcessSchedule = harness.events.findIndex(event => event[0] === 'schedule');
+  assert.ok(recoveryAlarm >= 0 && recoveryAlarm < inProcessSchedule);
+  assert.equal(harness.scheduled.length, 1);
+});
+
 test('取消中的请求结束后不再发出下一页请求', async () => {
   let release;
   let started;

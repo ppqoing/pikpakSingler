@@ -2,6 +2,7 @@ import { redactApiMessage } from '../api/errors.js';
 
 const ALARM_PREFIX = 'pikpak-job:';
 const WATCHDOG_MS = 30_000;
+const WAKE_ALARM_MS = 1_000;
 const TERMINAL_STATUS = new Set(['completed', 'cancelled', 'failed', 'paused-auth']);
 const NULL_DIAGNOSTICS = Object.freeze({
   async record() {},
@@ -84,7 +85,7 @@ export function createTaskRunner({
           nextRetryAt: null,
           lastError: null,
         });
-        wake(jobId);
+        await wake(jobId);
         return { state: 'continue' };
       }
       const status = result?.state === 'cancelled' ? 'cancelled' : 'completed';
@@ -103,14 +104,20 @@ export function createTaskRunner({
     }
   }
 
-  function wake(jobId) {
+  async function wake(jobId) {
     if (pendingWake.has(jobId)) return { state: 'already-scheduled' };
     pendingWake.add(jobId);
-    schedule(() => {
+    try {
+      await createAlarm(jobId, Number(now()) + WAKE_ALARM_MS);
+      schedule(() => {
+        pendingWake.delete(jobId);
+        return pump(jobId);
+      }, 0);
+      return { state: 'scheduled' };
+    } catch (error) {
       pendingWake.delete(jobId);
-      return pump(jobId);
-    }, 0);
-    return { state: 'scheduled' };
+      throw error;
+    }
   }
 
   async function cancel(jobId) {
@@ -127,7 +134,7 @@ export function createTaskRunner({
       if (job.status === 'retry-wait' && Number(job.nextRetryAt) > Number(now())) {
         await createAlarm(job.id, Number(job.nextRetryAt));
       } else if (['pending', 'running', 'retry-wait'].includes(job.status)) {
-        wake(job.id);
+        await wake(job.id);
       }
     }
   }
@@ -142,7 +149,7 @@ export function createTaskRunner({
         watchdogAt: null,
         lastError: null,
       });
-      wake(job.id);
+      await wake(job.id);
     }
   }
 
